@@ -86,4 +86,32 @@
     <string name="prov_id_fmt">id: %1$s</string>
     <string name="cd_show_secret">Show secret</string>
     <string name="cd_hide_secret">Hide secret</string>
+
+    <!-- Proxies Screen -->
+    <string name="proxy_filter_all">All</string>
+    <string name="proxy_action_create_https">Create HTTPS</string>
+    <string name="proxy_action_import">Import Standard/WG</string>
+    <string name="proxy_action_test">Test</string>
+    <string name="proxy_action_request_delete">Request Delete</string>
+    <string name="cd_delete_proxy_fmt">Delete proxy %1$s</string>
+    <string name="proxy_empty_all_title">No active proxies</string>
+    <string name="proxy_empty_all_helper">Create an HTTPS proxy or import a Standard or WireGuard profile.</string>
+    <string name="proxy_empty_filtered_title">No matching proxies</string>
+    <string name="proxy_empty_filtered_helper">Switch the provider filter above to view proxies from other providers.</string>
+    <string name="proxy_last_test_title_fmt">Last Test: %1$s</string>
+    <string name="proxy_last_test_metrics_fmt">reachable=%1$b • latency=%2$d ms • exit=%3$s</string>
+    <string name="proxy_meta_fmt">id: %1$s • tag: %2$s</string>
+    <string name="proxy_location_fmt">location: %1$s</string>
+    <string name="proxy_delete_dialog_title">Delete Proxy</string>
+    <string name="proxy_delete_dialog_msg_fmt">Request destructive deletion of %1$s? This creates a pending_approval item requiring biometric confirmation.</string>
+    <string name="proxy_create_dialog_title">Create HTTPS Proxy</string>
+    <string name="proxy_field_label">Label</string>
+    <string name="proxy_field_location">Location Code (optional)</string>
+    <string name="proxy_field_unique_exit">Unique Exit (Pro plan)</string>
+    <string name="proxy_action_create">Create</string>
+    <string name="proxy_import_dialog_title">Import Proxy or WireGuard</string>
+    <string name="proxy_field_wg_conf">WireGuard .conf contents</string>
+    <string name="proxy_field_std_url">Proxy URL (https://user:pass@host:port)</string>
+    <string name="proxy_action_import_confirm">Import</string>
+    <string name="proxy_not_available">n/a</string>
 </resources>

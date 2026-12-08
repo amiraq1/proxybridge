@@ -137,10 +137,7 @@ private fun ProxyBridgeApp(
             )
 
             NavDestination.Proxies -> ProxiesScreen(
-                providers = state.providers,
-                proxies = state.proxies,
-                lastTestResult = state.lastProxyTest,
-                isBusy = state.isBusy,
+                state = state,
                 onCreateHTTPSProxy = { pId, label, loc, unique ->
                     viewModel.createHTTPSProxy(pId, label, loc, unique)
                 },
