@@ -131,8 +131,7 @@ private fun ProxyBridgeApp(
             )
 
             NavDestination.Providers -> ProvidersScreen(
-                providers = state.providers,
-                isBusy = state.isBusy,
+                state = state,
                 onAddURnetwork = { name, token -> viewModel.addURnetworkProvider(name, token) },
                 onAddLocalProvider = { kind, name -> viewModel.addLocalProvider(kind, name) }
             )

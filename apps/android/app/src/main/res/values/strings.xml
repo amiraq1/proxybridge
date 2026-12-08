@@ -63,4 +63,27 @@
     <string name="dash_audit_hash_fmt">Last hash: %1$s</string>
     <string name="dash_audit_helper">Verify SHA-256 hash chaining across SQLite audit_log entries.</string>
     <string name="dash_audit_action_verify">Verify Audit Chain</string>
+
+    <!-- Providers Screen -->
+    <string name="prov_action_add">Add Provider</string>
+    <string name="prov_empty_title">No providers configured</string>
+    <string name="prov_empty_helper">Tap Add Provider to connect URnetwork or register Standard/WireGuard.</string>
+    <string name="prov_kind_urnetwork">URnetwork</string>
+    <string name="prov_kind_standard">Standard</string>
+    <string name="prov_kind_wireguard">WireGuard</string>
+    <string name="prov_sheet_title">Add Proxy Provider</string>
+    <string name="prov_field_name">Display Name</string>
+    <string name="prov_field_token">URnetwork API Key / JWT</string>
+    <string name="prov_validation_name">Display name is required.</string>
+    <string name="prov_validation_token">API key or JWT cannot be empty.</string>
+    <string name="prov_token_helper">Token is sealed in Go SecretVault and cleared from Kotlin memory immediately.</string>
+    <string name="prov_local_helper_fmt">Registers local %1$s provider; import endpoints or .conf profiles from Proxies tab.</string>
+    <string name="prov_cap_https">HTTPS</string>
+    <string name="prov_cap_socks5">SOCKS5</string>
+    <string name="prov_cap_wg_profile">WG Profile</string>
+    <string name="prov_cap_http">HTTP</string>
+    <string name="prov_cap_import">Import</string>
+    <string name="prov_id_fmt">id: %1$s</string>
+    <string name="cd_show_secret">Show secret</string>
+    <string name="cd_hide_secret">Hide secret</string>
 </resources>
