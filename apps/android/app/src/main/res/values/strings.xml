@@ -40,4 +40,27 @@
     <string name="bio_reject_subtitle">Confirm rejection of %1$s</string>
     <string name="bio_confirm_action_title">Confirm %1$s</string>
     <string name="bio_confirm_action_subtitle">Scope: %1$s • params_hash: %2$s</string>
+
+    <!-- Dashboard Screen -->
+    <string name="dash_empty_title">No local vault or state loaded</string>
+    <string name="dash_empty_helper">Use Refresh in the top bar or initialize your encrypted vault.</string>
+    <string name="dash_vault_title">SecretStore Vault</string>
+    <string name="dash_vault_subtitle">AndroidKeyStore AES-256-GCM</string>
+    <string name="dash_vault_unlocked">Initialized &amp; Unlocked</string>
+    <string name="dash_vault_locked">Locked</string>
+    <string name="dash_vault_uninitialized">Not Initialized</string>
+    <string name="dash_vault_action_init">Initialize Vault</string>
+    <string name="dash_vault_action_unlock">Unlock with Biometrics</string>
+    <string name="dash_vault_action_lock">Lock Vault</string>
+    <string name="dash_kpi_providers">Providers</string>
+    <string name="dash_kpi_proxies">Proxies</string>
+    <string name="dash_kpi_approvals">Approvals</string>
+    <string name="dash_audit_title">Tamper-Evident Audit Chain</string>
+    <string name="dash_audit_verified">Verified</string>
+    <string name="dash_audit_tampered">Integrity Error</string>
+    <string name="dash_audit_unverified">Unverified</string>
+    <string name="dash_audit_stats_fmt">Checked: %1$d entries • Last seq: %2$d</string>
+    <string name="dash_audit_hash_fmt">Last hash: %1$s</string>
+    <string name="dash_audit_helper">Verify SHA-256 hash chaining across SQLite audit_log entries.</string>
+    <string name="dash_audit_action_verify">Verify Audit Chain</string>
 </resources>

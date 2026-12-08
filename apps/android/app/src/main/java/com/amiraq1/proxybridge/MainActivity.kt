@@ -127,7 +127,6 @@ private fun ProxyBridgeApp(
                 },
                 onLockVault = { viewModel.lockVault() },
                 onVerifyAudit = { viewModel.verifyAudit() },
-                onRefresh = { viewModel.refreshAll() },
                 onNavigateToApprovals = { currentTab = NavDestination.Approvals }
             )
 
