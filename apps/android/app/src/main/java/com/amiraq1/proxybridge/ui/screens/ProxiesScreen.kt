@@ -505,7 +505,15 @@ private fun ImportResourceDialog(
                         FilterChip(
                             selected = selectedProvider?.id == p.id,
                             onClick = { selectedProviderId = p.id },
-                            label = { Text("${p.displayName} (${p.kind})") }
+                            label = {
+                                Text(
+                                    stringResource(
+                                        R.string.proxy_import_provider_chip_fmt,
+                                        p.displayName,
+                                        p.kind
+                                    )
+                                )
+                            }
                         )
                     }
                 }
