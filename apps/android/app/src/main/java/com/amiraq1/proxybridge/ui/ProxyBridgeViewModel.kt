@@ -32,6 +32,7 @@ data class PendingChallengeOperation(
 data class ProxyBridgeUiState(
     val activeOperations: Int = 0,
     val isRefreshing: Boolean = false,
+    val isAwaitingBiometric: Boolean = false,
     val hasLoadedInitial: Boolean = false,
     val status: StatusSummary? = null,
     val providers: List<ProviderSummary> = emptyList(),
@@ -45,7 +46,7 @@ data class ProxyBridgeUiState(
     val bannerMessage: String? = null,
     val errorMessage: String? = null
 ) {
-    val isBusy: Boolean get() = activeOperations > 0 || isRefreshing
+    val isBusy: Boolean get() = activeOperations > 0 || isRefreshing || isAwaitingBiometric
 }
 
 class ProxyBridgeViewModel(
@@ -90,6 +91,7 @@ class ProxyBridgeViewModel(
     }
 
     fun unlockVault(passphraseProvider: () -> String) {
+        _uiState.update { it.copy(isAwaitingBiometric = false) }
         launchTracked {
             val err = withContext(ioDispatcher) {
                 runCatching { repository.unlock(passphraseProvider()) }.exceptionOrNull()
@@ -234,6 +236,19 @@ class ProxyBridgeViewModel(
         }
     }
 
+    fun beginBiometricPrompt() {
+        _uiState.update { it.copy(isAwaitingBiometric = true) }
+    }
+
+    fun cancelBiometricPrompt(reason: String? = null) {
+        _uiState.update {
+            it.copy(
+                isAwaitingBiometric = false,
+                errorMessage = reason?.let { msg -> sanitizeFeedbackMessage(msg) } ?: it.errorMessage
+            )
+        }
+    }
+
     /**
      * MUST only be called after BiometricPrompt authentication succeeds.
      */
@@ -241,6 +256,7 @@ class ProxyBridgeViewModel(
         note: String = "biometric-confirmed",
         unlockPassphraseProvider: (() -> String)? = null
     ) {
+        _uiState.update { it.copy(isAwaitingBiometric = false) }
         val challenge = _uiState.value.activeChallenge ?: return
         launchTracked {
             if (!unlockVaultIfNeeded(unlockPassphraseProvider)) {
@@ -280,6 +296,7 @@ class ProxyBridgeViewModel(
         note: String = "biometric-approved",
         unlockPassphraseProvider: (() -> String)? = null
     ) {
+        _uiState.update { it.copy(isAwaitingBiometric = false) }
         launchTracked {
             if (!unlockVaultIfNeeded(unlockPassphraseProvider)) {
                 return@launchTracked
@@ -304,6 +321,7 @@ class ProxyBridgeViewModel(
      * MUST only be called after BiometricPrompt authentication succeeds.
      */
     fun denyPendingItemAfterBiometric(approvalId: String, note: String = "biometric-denied") {
+        _uiState.update { it.copy(isAwaitingBiometric = false) }
         launchTracked {
             val res = withContext(ioDispatcher) { repository.denyRequest(approvalId, note) }
             when (res) {

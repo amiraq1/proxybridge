@@ -137,4 +137,18 @@
     <string name="diag_history_sub_fmt">proxy: %1$s • exit: %2$s</string>
     <string name="diag_empty_title">No diagnostics runs yet</string>
     <string name="diag_empty_helper">Run a Direct or Proxy check above to inspect latency, exit IP, and DNS health.</string>
+
+    <!-- Approvals Screen -->
+    <string name="appr_filter_pending_fmt">Pending (%1$d)</string>
+    <string name="appr_filter_all_fmt">All (%1$d)</string>
+    <string name="appr_empty_pending_title">No pending approvals.</string>
+    <string name="appr_empty_pending_helper">Sensitive write and destructive requests awaiting biometric confirmation appear here.</string>
+    <string name="appr_empty_all_title">No approval history recorded.</string>
+    <string name="appr_empty_all_helper">Approved, denied, and expired out-of-band requests will be listed here.</string>
+    <string name="appr_id_fmt">id: %1$s</string>
+    <string name="appr_target_actor_fmt">target: %1$s • by: %2$s</string>
+    <string name="appr_action_approve">Approve</string>
+    <string name="appr_action_deny">Deny</string>
+    <string name="appr_scope_destructive">destructive</string>
+    <string name="appr_scope_write">write</string>
 </resources>

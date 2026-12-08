@@ -9,7 +9,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -78,21 +77,18 @@ private fun ProxyBridgeApp(
 ) {
     val state by viewModel.uiState.collectAsState()
     var currentTab by rememberSaveable { mutableStateOf(NavDestination.Dashboard) }
-    var biometricError by remember { mutableStateOf<String?>(null) }
 
     ProxyBridgeShell(
         state = state,
         currentTab = currentTab,
         onSelectTab = { currentTab = it },
         onRefresh = { viewModel.refreshAll() },
-        externalFeedback = biometricError,
-        onFeedbackConsumed = {
-            biometricError = null
-            viewModel.clearFeedback()
-        },
+        externalFeedback = null,
+        onFeedbackConsumed = { viewModel.clearFeedback() },
         onConfirmActiveChallenge = {
             val challenge = state.activeChallenge ?: return@ProxyBridgeShell
             val truncHash = truncateParamsHash(challenge.approval.paramsHash)
+            viewModel.beginBiometricPrompt()
             BiometricGate.authenticate(
                 activity = activity,
                 title = activity.getString(R.string.bio_confirm_action_title, challenge.approval.action),
@@ -106,7 +102,7 @@ private fun ProxyBridgeApp(
                         unlockPassphraseProvider = { vaultKeyManager.getOrCreatePassphrase() }
                     )
                 },
-                onRejected = { msg -> biometricError = msg }
+                onRejected = { msg -> viewModel.cancelBiometricPrompt(msg) }
             )
         },
         onDeferActiveChallenge = { viewModel.dismissActiveChallenge() }
@@ -115,6 +111,7 @@ private fun ProxyBridgeApp(
             NavDestination.Dashboard -> DashboardScreen(
                 state = state,
                 onUnlockVault = {
+                    viewModel.beginBiometricPrompt()
                     BiometricGate.authenticate(
                         activity = activity,
                         title = activity.getString(R.string.bio_unlock_title),
@@ -122,7 +119,7 @@ private fun ProxyBridgeApp(
                         onAuthenticated = {
                             viewModel.unlockVault { vaultKeyManager.getOrCreatePassphrase() }
                         },
-                        onRejected = { msg -> biometricError = msg }
+                        onRejected = { msg -> viewModel.cancelBiometricPrompt(msg) }
                     )
                 },
                 onLockVault = { viewModel.lockVault() },
@@ -159,9 +156,9 @@ private fun ProxyBridgeApp(
             )
 
             NavDestination.Approvals -> ApprovalsScreen(
-                approvals = state.approvals,
-                isBusy = state.isBusy,
+                state = state,
                 onApproveWithBiometrics = { approvalId ->
+                    viewModel.beginBiometricPrompt()
                     BiometricGate.authenticate(
                         activity = activity,
                         title = activity.getString(R.string.bio_approve_title),
@@ -172,10 +169,11 @@ private fun ProxyBridgeApp(
                                 unlockPassphraseProvider = { vaultKeyManager.getOrCreatePassphrase() }
                             )
                         },
-                        onRejected = { msg -> biometricError = msg }
+                        onRejected = { msg -> viewModel.cancelBiometricPrompt(msg) }
                     )
                 },
                 onRejectWithBiometrics = { approvalId ->
+                    viewModel.beginBiometricPrompt()
                     BiometricGate.authenticate(
                         activity = activity,
                         title = activity.getString(R.string.bio_reject_title),
@@ -183,7 +181,7 @@ private fun ProxyBridgeApp(
                         onAuthenticated = {
                             viewModel.denyPendingItemAfterBiometric(approvalId)
                         },
-                        onRejected = { msg -> biometricError = msg }
+                        onRejected = { msg -> viewModel.cancelBiometricPrompt(msg) }
                     )
                 }
             )
