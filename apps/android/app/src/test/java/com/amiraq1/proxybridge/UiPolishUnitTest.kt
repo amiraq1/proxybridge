@@ -7,7 +7,10 @@ import com.amiraq1.proxybridge.model.ProxySummary
 import com.amiraq1.proxybridge.model.StatusSummary
 import com.amiraq1.proxybridge.ui.ProxyBridgeUiState
 import com.amiraq1.proxybridge.ui.components.StatusTone
+import com.amiraq1.proxybridge.ui.formatOperatorTimestamp
+import com.amiraq1.proxybridge.ui.humanizeAction
 import com.amiraq1.proxybridge.ui.sanitizeFeedbackMessage
+import com.amiraq1.proxybridge.ui.truncateHandle
 import com.amiraq1.proxybridge.ui.screens.ApprovalFilter
 import com.amiraq1.proxybridge.ui.screens.ApprovalsUiState
 import com.amiraq1.proxybridge.ui.screens.DashboardUiState
@@ -201,5 +204,20 @@ class UiPolishUnitTest {
         assertFalse(isProviderInputValid("urnetwork", "Primary", ""))
         assertTrue(isProviderInputValid("urnetwork", "Primary", "tok"))
         assertTrue(isProviderInputValid("standard", "Std", ""))
+    }
+
+    @Test
+    fun operatorFormattersTruncateHandlesHumanizeActionsAndFormatTime() {
+        assertEquals("px_0195a…3a4f", truncateHandle("px_0195a8f29b417d9c8e123a4f"))
+        assertEquals("px_short", truncateHandle("px_short"))
+
+        assertEquals("Delete proxy", humanizeAction("proxy.delete"))
+        assertEquals("Create proxy", humanizeAction("proxy.create"))
+        assertEquals("Import WireGuard profile", humanizeAction("profile.import"))
+
+        val now = java.time.Instant.parse("2026-12-08T10:15:00Z")
+        assertEquals("Just now", formatOperatorTimestamp("2026-12-08T10:14:40Z", now))
+        assertEquals("5m ago", formatOperatorTimestamp("2026-12-08T10:10:00Z", now))
+        assertEquals("2026-12-07 08:00 UTC", formatOperatorTimestamp("2026-12-07T08:00:00Z", now))
     }
 }
