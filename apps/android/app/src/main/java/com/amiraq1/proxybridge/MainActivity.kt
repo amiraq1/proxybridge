@@ -1,9 +1,12 @@
 package com.amiraq1.proxybridge
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -17,7 +20,6 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -28,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -36,8 +39,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amiraq1.proxybridge.bridge.GomobileBridgeGateway
@@ -46,11 +50,13 @@ import com.amiraq1.proxybridge.security.BiometricGate
 import com.amiraq1.proxybridge.security.VaultKeyManager
 import com.amiraq1.proxybridge.ui.PendingChallengeOperation
 import com.amiraq1.proxybridge.ui.ProxyBridgeViewModel
+import com.amiraq1.proxybridge.ui.components.LoadingBar
 import com.amiraq1.proxybridge.ui.screens.ApprovalsScreen
 import com.amiraq1.proxybridge.ui.screens.DashboardScreen
 import com.amiraq1.proxybridge.ui.screens.DiagnosticsScreen
 import com.amiraq1.proxybridge.ui.screens.ProvidersScreen
 import com.amiraq1.proxybridge.ui.screens.ProxiesScreen
+import com.amiraq1.proxybridge.ui.theme.Dimens
 import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTheme
 import java.io.File
 
@@ -69,6 +75,11 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
 
         val stateDir = File(filesDir, "proxybridge").apply { mkdirs() }
         val dbPath = File(stateDir, "proxybridge.db").absolutePath
@@ -79,15 +90,17 @@ class MainActivity : FragmentActivity() {
         repository = ProxyBridgeRepository(gateway)
 
         setContent {
-            ProxyBridgeTheme {
-                val vm: ProxyBridgeViewModel = viewModel(
-                    factory = ProxyBridgeViewModel.Factory(repository)
-                )
-                ProxyBridgeApp(
-                    activity = this@MainActivity,
-                    vaultKeyManager = vaultKeyManager,
-                    viewModel = vm
-                )
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                ProxyBridgeTheme {
+                    val vm: ProxyBridgeViewModel = viewModel(
+                        factory = ProxyBridgeViewModel.Factory(repository)
+                    )
+                    ProxyBridgeApp(
+                        activity = this@MainActivity,
+                        vaultKeyManager = vaultKeyManager,
+                        viewModel = vm
+                    )
+                }
             }
         }
     }
@@ -144,10 +157,13 @@ private fun ProxyBridgeApp(
             }
         }
     ) { innerPadding ->
-        Column(modifier = Modifier.padding(innerPadding)) {
-            if (state.isBusy) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+        ) {
+            LoadingBar(visible = state.isBusy)
 
             when (currentTab) {
                 NavDestination.Dashboard -> DashboardScreen(
@@ -273,7 +289,7 @@ private fun PendingChallengeDialog(
                 Text(
                     text = "action: ${challenge.approval.action} (${challenge.approval.scope})",
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 8.dp)
+                    modifier = Modifier.padding(top = Dimens.Space1)
                 )
                 Text(
                     text = "params_hash: ${challenge.approval.paramsHash}",
