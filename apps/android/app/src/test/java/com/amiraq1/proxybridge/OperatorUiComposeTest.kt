@@ -135,7 +135,7 @@ class OperatorUiComposeTest {
         try {
             composeTestRule.onNodeWithText("Proxy target (5 available)").assertIsDisplayed()
             composeTestRule.onNodeWithTag("diag_proxy_picker").performClick()
-            composeTestRule.onNodeWithText("Node-5 (HTTPS • px_0195a…0005)").performClick()
+            composeTestRule.onNodeWithText("Node-5 (HTTPS • px_0195a…0005)").performScrollTo().performClick()
             composeTestRule.onNodeWithText("Run Proxy Check").performScrollTo().performClick()
         } catch (e: AssertionError) {
             throw AssertionError(

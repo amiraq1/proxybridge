@@ -31,9 +31,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +55,8 @@ import com.amiraq1.proxybridge.ui.components.EmptyState
 import com.amiraq1.proxybridge.ui.components.HandleText
 import com.amiraq1.proxybridge.ui.components.ProxyBridgeCard
 import com.amiraq1.proxybridge.ui.components.SectionHeader
+import com.amiraq1.proxybridge.ui.components.SegmentedOption
+import com.amiraq1.proxybridge.ui.components.SegmentedOptionRow
 import com.amiraq1.proxybridge.ui.components.StatusChip
 import com.amiraq1.proxybridge.ui.components.StatusTone
 import com.amiraq1.proxybridge.ui.formatOperatorTimestamp
@@ -183,15 +182,7 @@ fun DiagnosticsScreen(
                     EmptyState(
                         icon = Icons.Filled.Speed,
                         title = stringResource(R.string.diag_empty_title),
-                        helper = stringResource(R.string.diag_empty_helper),
-                        actionLabel = if (canRun) {
-                            stringResource(
-                                if (useProxyTarget) R.string.diag_action_run_proxy else R.string.diag_action_run_direct
-                            )
-                        } else {
-                            null
-                        },
-                        onAction = if (canRun) ({ onRunDiagnostics(effectiveProxyId, samples, compareDirect) }) else null
+                        helper = stringResource(R.string.diag_empty_helper)
                     )
                 }
             }
@@ -241,20 +232,14 @@ private fun DiagnosticsControlsCard(
                 style = MaterialTheme.typography.labelLarge
             )
 
-            val targetOptions = listOf(
-                false to stringResource(R.string.diag_target_direct),
-                true to stringResource(R.string.diag_target_proxy)
+            SegmentedOptionRow(
+                options = listOf(
+                    SegmentedOption(false, stringResource(R.string.diag_target_direct)),
+                    SegmentedOption(true, stringResource(R.string.diag_target_proxy))
+                ),
+                selectedValue = useProxyTarget,
+                onSelect = onSelectTargetMode
             )
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                targetOptions.forEachIndexed { index, (isProxy, label) ->
-                    SegmentedButton(
-                        selected = useProxyTarget == isProxy,
-                        onClick = { onSelectTargetMode(isProxy) },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = targetOptions.size),
-                        label = { Text(label) }
-                    )
-                }
-            }
 
             if (useProxyTarget) {
                 if (activeProxies.isEmpty()) {
@@ -331,22 +316,17 @@ private fun DiagnosticsControlsCard(
                 style = MaterialTheme.typography.labelLarge
             )
 
-            val sampleCounts = listOf(1L, 3L, 5L)
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                sampleCounts.forEachIndexed { index, count ->
-                    SegmentedButton(
-                        selected = samples == count,
-                        onClick = { onSelectSamples(count) },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = sampleCounts.size),
-                        label = {
-                            Text(
-                                text = stringResource(R.string.diag_samples_opt_fmt, count),
-                                style = ProxyBridgeTextStyles.NumericBody
-                            )
-                        }
+            SegmentedOptionRow(
+                options = listOf(1L, 3L, 5L).map { count ->
+                    SegmentedOption(
+                        value = count,
+                        label = stringResource(R.string.diag_samples_opt_fmt, count),
+                        isNumeric = true
                     )
-                }
-            }
+                },
+                selectedValue = samples,
+                onSelect = onSelectSamples
+            )
 
             Button(
                 onClick = onRun,
@@ -354,6 +334,7 @@ private fun DiagnosticsControlsCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = Dimens.MinTouchTarget)
+                    .testTag("diag_run_button")
             ) {
                 Text(
                     stringResource(

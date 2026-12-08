@@ -30,9 +30,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +59,8 @@ import com.amiraq1.proxybridge.ui.components.EmptyState
 import com.amiraq1.proxybridge.ui.components.HandleText
 import com.amiraq1.proxybridge.ui.components.ProtocolPill
 import com.amiraq1.proxybridge.ui.components.ProxyBridgeCard
+import com.amiraq1.proxybridge.ui.components.SegmentedOption
+import com.amiraq1.proxybridge.ui.components.SegmentedOptionRow
 import com.amiraq1.proxybridge.ui.components.StatusChip
 import com.amiraq1.proxybridge.ui.components.StatusTone
 import com.amiraq1.proxybridge.ui.theme.Dimens
@@ -401,29 +400,20 @@ private fun AddProviderBottomSheet(
                 style = MaterialTheme.typography.headlineSmall
             )
 
-            val kindOptions = listOf(
-                "urnetwork" to stringResource(R.string.prov_kind_urnetwork),
-                "standard" to stringResource(R.string.prov_kind_standard),
-                "wireguard" to stringResource(R.string.prov_kind_wireguard)
-            )
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                kindOptions.forEachIndexed { index, (kind, label) ->
-                    SegmentedButton(
-                        selected = selectedKind == kind,
-                        onClick = {
-                            if (selectedKind != kind) {
-                                token = ""
-                                selectedKind = kind
-                            }
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(
-                            index = index,
-                            count = kindOptions.size
-                        ),
-                        label = { Text(label, maxLines = 1) }
-                    )
+            SegmentedOptionRow(
+                options = listOf(
+                    SegmentedOption("urnetwork", stringResource(R.string.prov_kind_urnetwork)),
+                    SegmentedOption("standard", stringResource(R.string.prov_kind_standard)),
+                    SegmentedOption("wireguard", stringResource(R.string.prov_kind_wireguard))
+                ),
+                selectedValue = selectedKind,
+                onSelect = { kind ->
+                    if (selectedKind != kind) {
+                        token = ""
+                        selectedKind = kind
+                    }
                 }
-            }
+            )
 
             OutlinedTextField(
                 value = displayName,
