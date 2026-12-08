@@ -1,6 +1,6 @@
 # RFC-003: Zero-Trust Security Model, Credential Broker & Audit Architecture
 
-- **Status:** Draft (Phase M0 Baseline)
+- **Status:** Implemented & Hardened Baseline (originally drafted in Phase M0)
 - **Related RFCs:** [RFC-001](file:///data/data/com.termux/files/home/proxybridge/docs/RFC-001-ARCHITECTURE.md), [RFC-002](file:///data/data/com.termux/files/home/proxybridge/docs/RFC-002-PROVIDER-ABSTRACTION.md)
 
 ---
@@ -31,7 +31,7 @@ ProxyBridge assumes a hostile local/agent boundary where neither upstream provid
 - **Vault File Hygiene:**
   - Parent config/vault directory created with `0700`; vault file written via temporary sibling file (`0600`), `fsync`, and atomic `os.Rename`.
   - Passphrase acquired via interactive TTY prompt or `--passphrase-fd <fd>` (never CLI flag value).
-  - Decrypted `[]byte` buffers are explicitly zeroed when released.
+  - Decrypted `[]byte` buffers are explicitly zeroed via `ZeroBytes` when released (best-effort within Go GC/immutable-string semantics; see [SECURITY.md](SECURITY.md#2-encrypted-secret-storage-vaultenc)).
 
 ### 2.2 Future Optional Backends
 
@@ -111,7 +111,7 @@ sequenceDiagram
     Policy->>Policy: Insert approvals(status='pending', params_hash, expires_at=now+TTL)
     Policy-->>Caller: Exit 3 + JSON {approval_id, status: "pending_approval", params_hash, expires_at}
     Note over Caller,Operator: Caller CANNOT approve its own request
-    Operator->>Policy: proxybridge approve <approval_id> (out-of-band TTY)
+    Operator->>Policy: proxybridge approval approve --id <approval_id> (out-of-band TTY)
     Policy->>Policy: Update status='approved' (if pending & unexpired)
     Caller->>Policy: Re-run command with --approval-id <approval_id>
     Policy->>Policy: Verify params_hash matches AND now <= expires_at
@@ -120,10 +120,10 @@ sequenceDiagram
 ```
 
 **Mandatory Approval Invariants:**
-1. **`params_hash` Binding:** Canonical SHA-256 over sorted JSON of `{action, scope, target_ref, normalized_params}`. Changing a proxy location, protocol, or target ID after approval invalidates the approval (`ExitPolicyOrApproval`).
+1. **`params_hash` Binding:** Canonical length-prefixed SHA-256 over `{action, scope, target_ref, normalized_params}`. Changing a proxy location, protocol, or target ID after approval invalidates the approval (`ExitPolicyOrApproval`).
 2. **Strict TTL:** Default TTL e.g. `15m` (configurable downward). Expired approvals transition to `expired` and cannot be consumed.
 3. **Single-Use Atomicity:** Consumption uses a single atomic SQLite `UPDATE ... WHERE approval_id = ? AND status = 'approved' AND expires_at > ?` checking `RowsAffected() == 1`. Replay of a consumed `approval_id` fails closed with exit code `3`.
-4. **Out-of-Band Separation:** In future `proxybridge mcp` mode, the MCP server MUST NOT expose any `approve` tool; approvals can only be granted out-of-band by the local operator.
+4. **Out-of-Band Separation:** In `proxybridge mcp serve` mode, the MCP server MUST NOT expose any `approve` tool; approvals can only be granted out-of-band by the local operator.
 
 ---
 
@@ -164,3 +164,5 @@ Every security-relevant action (vault unlock/lock, provider mutations, `proxy.ex
    - SQLite triggers (`trg_audit_log_no_update`, `trg_audit_log_no_delete` in [RFC-001 Section 4](file:///data/data/com.termux/files/home/proxybridge/docs/RFC-001-ARCHITECTURE.md#L621-L631)) abort any `UPDATE` or `DELETE` attempt on `audit_log`.
 3. **Verification Command (`proxybridge audit verify`):**
    - Walks rows ordered by `seq ASC`, verifying contiguous `seq`, `prev_hash` linkage, and exact recomputed `entry_hash`. Any mismatch returns exit code `1` (`ExitGeneralError`) with the first broken `seq`.
+4. **Trust Boundary & External Anchoring Limitations:**
+   - SQLite triggers + local hash chaining detect accidental corruption or naive row edits, not an adversary holding filesystem write access to `proxybridge.db` (who could drop triggers and recompute downstream hashes from `seq=1`). External anchoring of `(last_seq, last_entry_hash)` checkpoints is documented in [SECURITY.md](SECURITY.md#5-hash-chained-audit-verification).

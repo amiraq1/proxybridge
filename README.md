@@ -2,7 +2,7 @@
 
 **ProxyBridge** is a local-first, zero-trust, modular hexagonal network and proxy management CLI (and client-agnostic MCP `stdio` server) written in **100% pure Go (`CGO_ENABLED=0`)**.
 
-It is engineered to run identically on **Termux (`android/arm64`)**, **Linux (`amd64`/`arm64`)**, **macOS (`arm64`)**, and **Windows (`amd64`)** as a single static binary with pure-Go SQLite (`modernc.org/sqlite`) and local authenticated credential storage (`Argon2id` + `XChaCha20-Poly1305`).
+It is engineered to run identically on **Termux (`android/arm64`)**, **Linux (`amd64`/`arm64`)**, **macOS (`arm64`/`amd64`)**, and **Windows (`amd64`/`arm64`)** as a single static binary with pure-Go SQLite (`modernc.org/sqlite`) and local authenticated credential storage (`Argon2id` + `XChaCha20-Poly1305`).
 
 ---
 
@@ -12,9 +12,9 @@ It is engineered to run identically on **Termux (`android/arm64`)**, **Linux (`a
 - **Encrypted Local Vault (`0600`):** Secrets stay isolated inside `~/.config/proxybridge/vault.enc` (`Argon2id` + `XChaCha20-Poly1305` with per-key AAD and memory zeroing).
 - **Deny-by-Default Policy & Out-of-Band Approvals:** Read, write, and destructive actions are explicitly mapped. Agent/non-interactive writes and deletes pause with exit code `3` (`pending_approval`) + `params_hash` until a human operator approves out-of-band (`proxybridge approval approve --id ...`).
 - **Modular Multi-Provider Core:**
-  - `urnetwork`: URnetwork Operator & Hosted Proxy tracks (`https://api.bringyour.com`) with plan/entitlement detection, HTTP-200 error inspection, and crash-safe `operation_journal` reconciliation.
+  - `urnetwork`: URnetwork Operator & Hosted Proxy tracks (`https://api.bringyour.com`) with plan/entitlement detection, HTTP-200 error inspection, and crash-safe `operation_journal` reconciliation (`TrackSDK` explicitly returns `ErrUnsupported` in v0.1).
   - `standard`: Manual `http`, `https`, and `socks5` proxy endpoints imported via hidden prompt or `--url-stdin`.
-  - `wireguard`: Offline INI `.conf` validation, isolated `PrivateKey`/`PresharedKey` storage, and `[REDACTED]` profile export.
+  - `wireguard`: Offline INI `.conf` configuration validation, isolated `PrivateKey`/`PresharedKey` storage, and `[REDACTED]` profile export (configuration management only; no native WireGuard tunnel execution in v0.1).
   - `mock`: Deterministic offline provider for testing and contracts.
 - **Tamper-Evident Audit Log:** Append-only SQLite `audit_log` protected by `UPDATE`/`DELETE` triggers and verifiable SHA-256 hash chaining (`proxybridge audit verify`).
 
@@ -40,7 +40,7 @@ pkg/                    Public contracts, DTOs, coded errors/exit codes, and pro
 
 ## Installation & Pure-Go Build (`CGO_ENABLED=0`)
 
-Requires Go matching `go.mod` (`go 1.26.0+`). No C compiler, Android NDK, or system SQLite library is needed.
+Requires Go matching `go.mod` (`go 1.26.0+`; CI tested on Go `1.27.x`). No C compiler, Android NDK, or system SQLite library is needed for the CLI binary (`pkg/bridge` Android `.aar` binds via `gomobile` with NDK in Android CI).
 
 ### Build From Source
 
@@ -60,11 +60,13 @@ CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o p
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o proxybridge_linux_amd64 ./cmd/proxybridge
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o proxybridge_linux_arm64 ./cmd/proxybridge
 
-# macOS (Apple Silicon)
+# macOS (Apple Silicon / Intel)
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o proxybridge_darwin_arm64 ./cmd/proxybridge
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o proxybridge_darwin_amd64 ./cmd/proxybridge
 
-# Windows (x86_64)
+# Windows (x86_64 / ARM64)
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o proxybridge_windows_amd64.exe ./cmd/proxybridge
+CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o proxybridge_windows_arm64.exe ./cmd/proxybridge
 ```
 
 ### Verifying Signed GitHub Releases
@@ -112,8 +114,12 @@ proxybridge diag direct --samples 3
 proxybridge diag check --proxy <proxy_id> --samples 5
 proxybridge diag history --proxy <proxy_id> --limit 10
 
-# 6. Verify tamper-evident audit chain integrity
+# 6. Verify tamper-evident audit chain integrity & reconcile pending journal entries
 proxybridge audit verify
+proxybridge reconcile
+
+# 7. Rotate vault master passphrase (requires out-of-band approval)
+proxybridge vault rotate --passphrase-fd 3 --new-passphrase-fd 4
 ```
 
 Use `--passphrase-fd <fd>` for non-interactive vault decryption without placing passphrases on the command line:
@@ -168,6 +174,7 @@ When an agent invokes a write/destructive tool without approval, ProxyBridge ret
 ```sh
 proxybridge approval list --status pending
 proxybridge approval approve --id <approval_id>
+proxybridge approval deny --id <approval_id> --note "reason"
 ```
 
 ---

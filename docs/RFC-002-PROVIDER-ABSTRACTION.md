@@ -1,6 +1,6 @@
 # RFC-002: Provider Abstraction, 3-Track Isolation & State Reconciliation
 
-- **Status:** Draft (Phase M0 Baseline)
+- **Status:** Implemented Baseline (Operator & Hosted Proxy tracks live against mock/contract tests; SDK track returns `ErrUnsupported` in v0.1; WireGuard adapter performs offline config management only)
 - **Related RFCs:** [RFC-001](file:///data/data/com.termux/files/home/proxybridge/docs/RFC-001-ARCHITECTURE.md), [RFC-003](file:///data/data/com.termux/files/home/proxybridge/docs/RFC-003-SECURITY-MODEL.md)
 - **Verification Gate:** URnetwork-specific endpoints, payload schemas, and quotas remain `UNVERIFIED_NEEDS_SOURCE` in [LIMITS-AND-SOURCES.md](file:///data/data/com.termux/files/home/proxybridge/docs/LIMITS-AND-SOURCES.md) until live verification.
 
