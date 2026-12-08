@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"proxybridge/internal/secrets"
@@ -125,5 +127,89 @@ func TestVaultStoreRoundTripPermissionsAndWrongPassphrase(t *testing.T) {
 	}
 	if _, err := store3.Get(ctx, "provider/p1/operator"); !errors.Is(err, secrets.ErrSecretNotFound) {
 		t.Fatalf("expected ErrSecretNotFound after delete, got %v", err)
+	}
+}
+
+func TestVaultHardeningCorruptionAndMultiStoreConcurrency(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	pass := []byte("hardening-pass-42")
+
+	// 1. 0-byte empty vault file must not be treated as initialized and Init must recover cleanly.
+	zeroPath := filepath.Join(dir, "zero.enc")
+	if err := os.WriteFile(zeroPath, nil, 0o600); err != nil {
+		t.Fatalf("write zero file: %v", err)
+	}
+	zeroStore := secrets.NewVaultStore(zeroPath)
+	initDone, err := zeroStore.IsInitialized(ctx)
+	if err != nil || initDone {
+		t.Fatalf("expected 0-byte file uninitialized, got initDone=%v err=%v", initDone, err)
+	}
+	if err := zeroStore.Init(ctx, pass); err != nil {
+		t.Fatalf("Init over 0-byte file failed: %v", err)
+	}
+
+	// 2. Corrupt, truncated, unknown-field, invalid-KDF, and oversized vault files must fail cleanly.
+	badFiles := map[string][]byte{
+		"truncated.enc":     []byte(`{"version":1,"cipher":"xchacha20poly1305"`),
+		"unknown_field.enc": []byte(`{"version":1,"kdf":"argon2id","kdf_params":{"time":3,"memory_kib":65536,"threads":4,"key_len":32},"cipher":"xchacha20poly1305","salt":"AAAA","nonce":"AAAA","ciphertext":"AAAA","rogue":true}`),
+		"bad_kdf.enc":       []byte(`{"version":1,"kdf":"argon2id","kdf_params":{"time":0,"memory_kib":65536,"threads":4,"key_len":32},"cipher":"xchacha20poly1305","salt":"AAAAAAAAAAAAAAAAAAAAAA==","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","ciphertext":"AAAA"}`),
+		"oversized.enc":     bytes.Repeat([]byte("A"), (16<<20)+16),
+	}
+	for name, content := range badFiles {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, content, 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		st := secrets.NewVaultStore(p)
+		if err := st.Unlock(ctx, pass); err == nil {
+			t.Fatalf("%s: expected Unlock failure on invalid vault file", name)
+		}
+	}
+
+	// 3. Multi-store concurrent Set/Get must reload from disk under advisory lock without lost updates.
+	sharedPath := filepath.Join(dir, "shared.enc")
+	s1 := secrets.NewVaultStore(sharedPath)
+	if err := s1.Init(ctx, pass); err != nil {
+		t.Fatalf("shared Init failed: %v", err)
+	}
+	s2 := secrets.NewVaultStore(sharedPath)
+	if err := s2.Unlock(ctx, pass); err != nil {
+		t.Fatalf("shared Unlock s2 failed: %v", err)
+	}
+
+	const nPerStore = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, nPerStore*2)
+	writeLoop := func(st *secrets.VaultStore, prefix string) {
+		defer wg.Done()
+		for i := 0; i < nPerStore; i++ {
+			k := fmt.Sprintf("provider/%s/%d", prefix, i)
+			if err := st.Set(ctx, k, []byte("val-"+k)); err != nil {
+				errs <- err
+			}
+		}
+	}
+	wg.Add(2)
+	go writeLoop(s1, "a")
+	go writeLoop(s2, "b")
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Set error: %v", err)
+	}
+
+	verifier := secrets.NewVaultStore(sharedPath)
+	if err := verifier.Unlock(ctx, pass); err != nil {
+		t.Fatalf("verifier Unlock failed: %v", err)
+	}
+	for _, prefix := range []string{"a", "b"} {
+		for i := 0; i < nPerStore; i++ {
+			k := fmt.Sprintf("provider/%s/%d", prefix, i)
+			got, err := verifier.Get(ctx, k)
+			if err != nil || string(got) != "val-"+k {
+				t.Fatalf("lost concurrent update for %s: got=%q err=%v", k, string(got), err)
+			}
+		}
 	}
 }
