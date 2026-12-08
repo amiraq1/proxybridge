@@ -7,11 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -24,6 +22,83 @@ import (
 	"proxybridge/pkg/contracts"
 	"proxybridge/pkg/provider"
 )
+
+// TestPipedWriteRequiresApproval proves automation (non-TTY stdin) never bypasses the
+// out-of-band approval gate, even without an explicit --non-interactive flag.
+func TestPipedWriteRequiresApproval(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "piped.db")
+	vaultPath := filepath.Join(dir, "piped.enc")
+
+	var out, errBuf bytes.Buffer
+	code := ExecuteWithIO(
+		[]string{"--db", dbPath, "--vault", vaultPath, "--json", "provider", "add", "standard", "--name", "piped"},
+		strings.NewReader(""), &out, &errBuf,
+	)
+	if code != contracts.ExitPolicyOrApproval {
+		t.Fatalf("expected exit 3 (APPROVAL_REQUIRED) for piped write, got %d: out=%s err=%s", code, out.String(), errBuf.String())
+	}
+
+	var env contracts.ResponseEnvelope
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("invalid JSON envelope: %v\nraw=%s", err, out.String())
+	}
+	if env.Approval == nil || env.Approval.ApprovalID == "" || env.Approval.Status != "pending_approval" {
+		t.Fatalf("expected pending_approval payload, got %+v", env.Approval)
+	}
+}
+
+// TestAuditAnchorAndAnchorVerification covers `audit anchor` plus `audit verify --anchor-hash`.
+func TestAuditAnchorAndAnchorVerification(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "anchor.db")
+	vaultPath := filepath.Join(dir, "anchor.enc")
+
+	run := func(args ...string) (contracts.ExitCode, string, string) {
+		full := append([]string{"--db", dbPath, "--vault", vaultPath, "--json"}, args...)
+		var out, errBuf bytes.Buffer
+		code := ExecuteWithIO(full, strings.NewReader(""), &out, &errBuf)
+		return code, out.String(), errBuf.String()
+	}
+
+	code, out, errStr := run("provider", "add", "standard", "--name", "anchored")
+	if code != contracts.ExitPolicyOrApproval {
+		t.Fatalf("expected pending approval, got %d: out=%s err=%s", code, out, errStr)
+	}
+	var pending contracts.ResponseEnvelope
+	if err := json.Unmarshal([]byte(out), &pending); err != nil || pending.Approval == nil {
+		t.Fatalf("expected approval payload: err=%v out=%s", err, out)
+	}
+	approvalID := pending.Approval.ApprovalID
+
+	if code, out, errStr := run("approval", "approve", "--id", approvalID); code != contracts.ExitSuccess {
+		t.Fatalf("approval approve failed (code=%d): out=%s err=%s", code, out, errStr)
+	}
+	if code, out, errStr := run("provider", "add", "standard", "--name", "anchored", "--approval-id", approvalID); code != contracts.ExitSuccess {
+		t.Fatalf("approved provider add failed (code=%d): out=%s err=%s", code, out, errStr)
+	}
+
+	code, out, errStr = run("audit", "anchor")
+	if code != contracts.ExitSuccess {
+		t.Fatalf("audit anchor failed (code=%d): out=%s err=%s", code, out, errStr)
+	}
+	var anchorEnv struct {
+		Data contracts.AuditAnchor `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &anchorEnv); err != nil {
+		t.Fatalf("invalid anchor JSON: %v\nraw=%s", err, out)
+	}
+	if anchorEnv.Data.Seq == 0 || anchorEnv.Data.EntryHash == "" {
+		t.Fatalf("expected non-empty anchor, got %+v", anchorEnv.Data)
+	}
+
+	if code, out, errStr := run("audit", "verify", "--anchor-hash", anchorEnv.Data.EntryHash); code != contracts.ExitSuccess {
+		t.Fatalf("verify against matching anchor failed (code=%d): out=%s err=%s", code, out, errStr)
+	}
+	if code, _, _ := run("audit", "verify", "--anchor-hash", strings.Repeat("0", 64)); code != contracts.ExitGeneralError {
+		t.Fatalf("expected audit integrity failure for a mismatched anchor, got %d", code)
+	}
+}
 
 func TestCLIBaselineCommands(t *testing.T) {
 	dir := t.TempDir()
@@ -222,26 +297,6 @@ func mustSerialize(t *testing.T, v any) string {
 		t.Fatalf("json marshal failed: %v", err)
 	}
 	return string(b)
-}
-
-func makePipeFD(t *testing.T, payload string) int {
-	t.Helper()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe failed: %v", err)
-	}
-	if _, err := w.WriteString(payload); err != nil {
-		_ = r.Close()
-		_ = w.Close()
-		t.Fatalf("pipe write failed: %v", err)
-	}
-	_ = w.Close()
-	dupFD, err := syscall.Dup(int(r.Fd()))
-	_ = r.Close()
-	if err != nil {
-		t.Fatalf("syscall.Dup failed: %v", err)
-	}
-	return dupFD
 }
 
 func TestCLIHardeningFlagsDenyVaultRotateAndReconcile(t *testing.T) {

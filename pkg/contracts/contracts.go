@@ -135,6 +135,16 @@ type AuditVerifyResult struct {
 	FailureReason string `json:"failure_reason,omitempty"`
 }
 
+// AuditAnchor is the allowlisted DTO for `proxybridge audit anchor`: it exposes the
+// latest chain position so an operator can store it outside the database and later
+// detect truncation or a full re-chain.
+type AuditAnchor struct {
+	Seq          int64     `json:"seq"`
+	EntryHash    string    `json:"entry_hash"`
+	Timestamp    time.Time `json:"timestamp,omitempty"`
+	CheckedCount int64     `json:"checked_count"`
+}
+
 // ProviderStatusSummary is the strictly allowlisted DTO for `proxybridge provider status`.
 type ProviderStatusSummary struct {
 	ID                  string          `json:"id"`

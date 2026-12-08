@@ -123,7 +123,8 @@ func TestM3DiagnosticsHistoryAndCanaryProtection(t *testing.T) {
 	})
 	_ = store.Close()
 
-	binPath := filepath.Join(dir, "proxybridge-diag-test")
+	requireUnixPassFD(t)
+	binPath := filepath.Join(dir, testBinaryName("proxybridge-diag-test"))
 	buildCmd := exec.Command("go", "build", "-o", binPath, "./cmd/proxybridge")
 	buildCmd.Dir = ".."
 	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")

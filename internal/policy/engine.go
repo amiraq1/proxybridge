@@ -70,6 +70,7 @@ func NewEngine(store ApprovalStore, ttl time.Duration) *Engine {
 			"diag.history":         contracts.ScopeRead,
 			"approval.list":        contracts.ScopeRead,
 			"audit.verify":         contracts.ScopeRead,
+			"audit.anchor":         contracts.ScopeRead,
 			"usage.read":           contracts.ScopeRead,
 			"provider.add":         contracts.ScopeWrite,
 			"client.create":        contracts.ScopeWrite,

@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -945,11 +946,25 @@ func buildBrokerEnv(base []string, localProxyURL string) []string {
 			continue
 		}
 		switch strings.ToUpper(k) {
-		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY":
+		// NO_PROXY/no_proxy must be stripped too, otherwise a pre-existing exclusion
+		// list (e.g. NO_PROXY=*) makes the child reach hosts directly, silently
+		// bypassing the authenticated broker forwarder.
+		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
 			continue
 		default:
 			out = append(out, entry)
 		}
+	}
+
+	// Windows environment names are case-insensitive and Go de-duplicates them when
+	// building the child environment, so emitting both casings would drop one set.
+	if runtime.GOOS == "windows" {
+		out = append(out,
+			"HTTP_PROXY="+localProxyURL,
+			"HTTPS_PROXY="+localProxyURL,
+			"ALL_PROXY="+localProxyURL,
+		)
+		return out
 	}
 	out = append(out,
 		"HTTP_PROXY="+localProxyURL,
@@ -982,6 +997,7 @@ func normalizeTargetHost(host string) string {
 	h := strings.TrimSpace(strings.ToLower(host))
 	h = strings.TrimPrefix(h, "[")
 	h = strings.TrimSuffix(h, "]")
+	// Fully-qualified names may carry a trailing dot ("127.0.0.1.", "localhost.").
 	h = strings.TrimSuffix(h, ".")
 	return h
 }

@@ -127,7 +127,8 @@ func TestM2EndToEndCredentialBrokerAndCLICanary(t *testing.T) {
 	defer urAPISrv.Close()
 
 	// Build CLI binary once into temp path to exercise real CLI subprocess + --passphrase-fd + --token-stdin!
-	binPath := filepath.Join(dir, "proxybridge-test")
+	requireUnixPassFD(t)
+	binPath := filepath.Join(dir, testBinaryName("proxybridge-test"))
 	buildCmd := exec.Command("go", "build", "-o", binPath, "./cmd/proxybridge")
 	buildCmd.Dir = ".."
 	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
@@ -169,8 +170,12 @@ func TestM2EndToEndCredentialBrokerAndCLICanary(t *testing.T) {
 		return code, outBuf.String(), errBuf.String()
 	}
 
-	// 1. provider add urnetwork --name my-ur --token-stdin --json
-	code, out, errStr := runCLI(canaryAPIKey+"\n", "provider", "add", "urnetwork", "--name", "my-ur", "--token-stdin", "--json")
+	runCLIStdin := func(stdinText string) func(...string) (int, string, string) {
+		return func(args ...string) (int, string, string) { return runCLI(stdinText, args...) }
+	}
+
+	// 1. provider add urnetwork --name my-ur --token-stdin --json (approved out-of-band)
+	code, out, errStr := runWithApproval(t, "provider add", runCLIStdin(canaryAPIKey+"\n"), "provider", "add", "urnetwork", "--name", "my-ur", "--token-stdin", "--json")
 	if code != 0 {
 		t.Fatalf("provider add failed (code=%d): out=%s err=%s", code, out, errStr)
 	}
@@ -191,13 +196,13 @@ func TestM2EndToEndCredentialBrokerAndCLICanary(t *testing.T) {
 	}
 
 	// 3. proxy create socks5 on Free plan must exit 5 (ErrUnsupported)
-	code, out, _ = runCLI("", "proxy", "create", "--provider", provID, "--type", "socks5", "--name", "blocked-socks", "--json")
+	code, out, _ = runWithApproval(t, "proxy create socks5", runCLIStdin(""), "proxy", "create", "--provider", provID, "--type", "socks5", "--name", "blocked-socks", "--json")
 	if code != int(contracts.ExitUnsupported) {
 		t.Fatalf("expected exit 5 for socks5 on Free plan, got %d (out=%s)", code, out)
 	}
 
 	// 4. proxy create https --json
-	code, out, errStr = runCLI("", "proxy", "create", "--provider", provID, "--type", "https", "--name", "node-https", "--json")
+	code, out, errStr = runWithApproval(t, "proxy create https", runCLIStdin(""), "proxy", "create", "--provider", provID, "--type", "https", "--name", "node-https", "--json")
 	if code != 0 {
 		t.Fatalf("proxy create failed (code=%d): out=%s err=%s", code, out, errStr)
 	}

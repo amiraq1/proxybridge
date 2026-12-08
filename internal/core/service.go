@@ -193,6 +193,28 @@ func (s *Service) ListProxiesAs(ctx context.Context, actor, providerID string) (
 	return out, nil
 }
 
+// AuditAnchor returns the latest chained audit position so an operator can persist it
+// outside the database (external anchoring against truncation and full re-chaining).
+func (s *Service) AuditAnchor(ctx context.Context, actor string) (contracts.AuditAnchor, error) {
+	if err := s.requireReadPolicy(ctx, defaultActor(actor), "proxybridge audit anchor", "audit.anchor", ""); err != nil {
+		return contracts.AuditAnchor{}, err
+	}
+	rows, err := s.audit.Query(ctx, AuditFilter{})
+	if err != nil {
+		return contracts.AuditAnchor{}, pberrors.NewGeneral("failed to read audit log", err)
+	}
+	if len(rows) == 0 {
+		return contracts.AuditAnchor{Seq: 0, CheckedCount: 0}, nil
+	}
+	last := rows[len(rows)-1]
+	return contracts.AuditAnchor{
+		Seq:          last.Seq,
+		EntryHash:    last.EntryHash,
+		Timestamp:    last.Timestamp,
+		CheckedCount: int64(len(rows)),
+	}, nil
+}
+
 // VerifyAuditChain verifies the SHA-256 hash chain across all audit_log entries.
 func (s *Service) VerifyAuditChain(ctx context.Context) (contracts.AuditVerifyResult, error) {
 	return s.VerifyAuditChainAs(ctx, "cli:local")
@@ -356,9 +378,11 @@ func (s *Service) AddProvider(ctx context.Context, in AddProviderInput) (contrac
 		return contracts.ProviderSummary{}, nil, pberrors.NewGeneral("failed to persist provider record", err)
 	}
 
-	s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge provider add", contracts.ScopeWrite, "provider.add", provID, in.ApprovalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, defaultActor(in.Actor), "proxybridge provider add", contracts.ScopeWrite, "provider.add", provID, in.ApprovalID, "success", map[string]string{
 		"kind": kind,
-	})
+	}); auditErr != nil {
+		return contracts.ProviderSummary{}, nil, auditErr
+	}
 
 	capMap := make(map[string]bool, len(caps.Supported))
 	for k, v := range caps.Supported {
@@ -677,11 +701,13 @@ func (s *Service) CreateHostedProxy(ctx context.Context, in CreateHostedProxyInp
 		return contracts.ProxySummary{}, nil, pberrors.NewGeneral("failed to confirm operation journal", err)
 	}
 
-	s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge proxy create", contracts.ScopeWrite, "proxy.create", proxyID, in.ApprovalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, defaultActor(in.Actor), "proxybridge proxy create", contracts.ScopeWrite, "proxy.create", proxyID, in.ApprovalID, "success", map[string]string{
 		"correlation_tag": corrTag,
 		"reconciled":      fmt.Sprintf("%t", reconciled),
 		"protocol":        string(in.Protocol),
-	})
+	}); auditErr != nil {
+		return contracts.ProxySummary{}, nil, auditErr
+	}
 
 	return contracts.ProxySummary{
 		ProxyID:        proxyID,
@@ -794,9 +820,11 @@ func (s *Service) DeleteHostedProxy(ctx context.Context, in DeleteHostedProxyInp
 		return nil, pberrors.NewGeneral("failed to update proxy deleted status", err)
 	}
 
-	s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge proxy delete", contracts.ScopeDestructive, "proxy.delete", px.ID, in.ApprovalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, defaultActor(in.Actor), "proxybridge proxy delete", contracts.ScopeDestructive, "proxy.delete", px.ID, in.ApprovalID, "success", map[string]string{
 		"status": "deleted",
-	})
+	}); auditErr != nil {
+		return nil, auditErr
+	}
 	return nil, nil
 }
 
@@ -1052,16 +1080,20 @@ func (s *Service) ExecWithProxy(ctx context.Context, in ExecInput, broker ProxyB
 
 	childCode, runErr := broker.ExecWithProxy(ctx, cred, in.CommandName, in.Args, in.Stdout, in.Stderr)
 	if runErr != nil {
-		s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge exec", contracts.ScopeWrite, "proxy.exec", in.ProxyID, in.ApprovalID, "error", map[string]string{
+		if auditErr := s.recordAuditStrict(ctx, defaultActor(in.Actor), "proxybridge exec", contracts.ScopeWrite, "proxy.exec", in.ProxyID, in.ApprovalID, "error", map[string]string{
 			"command": in.CommandName,
-		})
+		}); auditErr != nil {
+			return int(pberrors.ExitCodeOf(auditErr)), nil, auditErr
+		}
 		return int(pberrors.ExitCodeOf(runErr)), nil, runErr
 	}
 
-	s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge exec", contracts.ScopeWrite, "proxy.exec", in.ProxyID, in.ApprovalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, defaultActor(in.Actor), "proxybridge exec", contracts.ScopeWrite, "proxy.exec", in.ProxyID, in.ApprovalID, "success", map[string]string{
 		"command":         in.CommandName,
 		"child_exit_code": fmt.Sprintf("%d", childCode),
-	})
+	}); auditErr != nil {
+		return childCode, nil, auditErr
+	}
 	return childCode, nil, nil
 }
 
@@ -1141,10 +1173,13 @@ func (s *Service) OpenBrokerSession(ctx context.Context, in OpenBrokerSessionInp
 		return contracts.BrokerSessionInfo{}, nil, err
 	}
 
-	s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge mcp serve", contracts.ScopeWrite, "broker.session_open", in.ProxyID, in.ApprovalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, defaultActor(in.Actor), "proxybridge mcp serve", contracts.ScopeWrite, "broker.session_open", in.ProxyID, in.ApprovalID, "success", map[string]string{
 		"session_id": info.SessionID,
 		"expires_at": info.ExpiresAt.Format(contracts.TimestampLayout()),
-	})
+	}); auditErr != nil {
+		_, _ = mgr.CloseSession(info.SessionID)
+		return contracts.BrokerSessionInfo{}, nil, auditErr
+	}
 	return info, nil, nil
 }
 
@@ -1198,10 +1233,12 @@ func (s *Service) CloseBrokerSession(ctx context.Context, in CloseBrokerSessionI
 		return contracts.BrokerSessionInfo{}, nil, err
 	}
 
-	s.recordAudit(ctx, actor, "proxybridge mcp serve", contracts.ScopeWrite, "broker.session_close", in.SessionID, in.ApprovalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, actor, "proxybridge mcp serve", contracts.ScopeWrite, "broker.session_close", in.SessionID, in.ApprovalID, "success", map[string]string{
 		"proxy_id": meta.ProxyID,
 		"status":   "closed",
-	})
+	}); auditErr != nil {
+		return contracts.BrokerSessionInfo{}, nil, auditErr
+	}
 	return info, nil, nil
 }
 
@@ -1270,9 +1307,11 @@ func (s *Service) decideRequest(ctx context.Context, approvalID, actor, note str
 		return contracts.ApprovalSummary{}, err
 	}
 
-	s.recordAudit(ctx, opActor, cmdName, contracts.ScopeWrite, action, approvalID, approvalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, opActor, cmdName, contracts.ScopeWrite, action, approvalID, approvalID, "success", map[string]string{
 		"status": targetStatus,
-	})
+	}); auditErr != nil {
+		return contracts.ApprovalSummary{}, auditErr
+	}
 
 	rec, err := s.repo.GetApproval(ctx, approvalID)
 	if err != nil {
@@ -2120,12 +2159,16 @@ func (s *Service) enforceWriteOrDestructivePolicy(ctx context.Context, req Polic
 			ParamsHash: dec.ParamsHash,
 			ExpiresAt:  exp,
 		}
-		s.recordAudit(ctx, req.Actor, req.Command, req.Scope, req.Action, req.TargetID, dec.ApprovalID, "pending_approval", map[string]string{
+		if auditErr := s.recordAuditStrict(ctx, req.Actor, req.Command, req.Scope, req.Action, req.TargetID, dec.ApprovalID, "pending_approval", map[string]string{
 			"params_hash": dec.ParamsHash,
-		})
+		}); auditErr != nil {
+			return nil, auditErr
+		}
 		return pending, pberrors.NewApprovalRequired("out-of-band approval required; approve and re-run with --approval-id")
 	default:
-		s.recordAudit(ctx, req.Actor, req.Command, req.Scope, req.Action, req.TargetID, req.ApprovalID, "denied", map[string]string{"reason": dec.Reason})
+		if auditErr := s.recordAuditStrict(ctx, req.Actor, req.Command, req.Scope, req.Action, req.TargetID, req.ApprovalID, "denied", map[string]string{"reason": dec.Reason}); auditErr != nil {
+			return nil, auditErr
+		}
 		if req.ApprovalID != "" {
 			return nil, pberrors.NewApprovalInvalid(dec.Reason)
 		}
@@ -2133,9 +2176,20 @@ func (s *Service) enforceWriteOrDestructivePolicy(ctx context.Context, req Polic
 	}
 }
 
+// recordAudit writes a best-effort audit event (read-scope telemetry).
 func (s *Service) recordAudit(ctx context.Context, actor, cmd string, scope contracts.Scope, action, targetID, approvalID, outcome string, details map[string]string) {
+	_ = s.appendAudit(ctx, actor, cmd, scope, action, targetID, approvalID, outcome, details)
+}
+
+// recordAuditStrict writes the audit record for a privileged operation and returns the
+// persistence error so the caller can fail closed instead of silently losing the trail.
+func (s *Service) recordAuditStrict(ctx context.Context, actor, cmd string, scope contracts.Scope, action, targetID, approvalID, outcome string, details map[string]string) error {
+	return s.appendAudit(ctx, actor, cmd, scope, action, targetID, approvalID, outcome, details)
+}
+
+func (s *Service) appendAudit(ctx context.Context, actor, cmd string, scope contracts.Scope, action, targetID, approvalID, outcome string, details map[string]string) error {
 	if s.audit == nil {
-		return
+		return nil
 	}
 	safeDetails := make(map[string]string, len(details))
 	for k, v := range details {
@@ -2145,9 +2199,11 @@ func (s *Service) recordAudit(ctx context.Context, actor, cmd string, scope cont
 	if err != nil {
 		encoded = []byte("{}")
 	}
+	// Detach from request cancellation so a cancelled command still records its trail,
+	// then surface persistence failures to the caller (fail closed on privileged ops).
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_, _ = s.audit.Append(auditCtx, AuditEvent{
+	if _, err := s.audit.Append(auditCtx, AuditEvent{
 		EventID:     newRandomID("evt"),
 		Timestamp:   s.now(),
 		Actor:       actor,
@@ -2158,7 +2214,10 @@ func (s *Service) recordAudit(ctx context.Context, actor, cmd string, scope cont
 		ApprovalID:  approvalID,
 		Outcome:     outcome,
 		DetailsJSON: string(encoded),
-	})
+	}); err != nil {
+		return pberrors.NewGeneral("failed to write audit log entry", err)
+	}
+	return nil
 }
 
 func (s *Service) sanitizeLabel(raw string) string {

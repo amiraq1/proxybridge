@@ -79,6 +79,29 @@ jobs:
           CGO_ENABLED: "0"
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
+  windows-test:
+    name: Windows (CGO_ENABLED=0)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+
+      - name: Run go vet (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        run: go vet ./...
+
+      - name: Run tests (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        run: go test -count=1 ./...
+
   cross-compile:
     name: Cross-Compile (${{ matrix.goos }}/${{ matrix.goarch }})
     runs-on: ubuntu-latest

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -37,20 +38,25 @@ func TestVaultStoreRoundTripPermissionsAndWrongPassphrase(t *testing.T) {
 		t.Fatalf("Init failed: %v", err)
 	}
 
-	// Verify 0700 dir and 0600 file permissions.
+	// Verify 0700 dir and 0600 file permissions. Windows does not apply POSIX mode bits
+	// (os.Chmod only toggles the read-only flag), so the assertion is POSIX-only.
 	dirInfo, err := os.Stat(filepath.Dir(vaultPath))
 	if err != nil {
 		t.Fatalf("stat dir: %v", err)
-	}
-	if dirInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("expected dir mode 0700, got %o", dirInfo.Mode().Perm())
 	}
 	fileInfo, err := os.Stat(vaultPath)
 	if err != nil {
 		t.Fatalf("stat vault file: %v", err)
 	}
-	if fileInfo.Mode().Perm() != 0o600 {
-		t.Fatalf("expected vault mode 0600, got %o", fileInfo.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		if dirInfo.Mode().Perm() != 0o700 {
+			t.Fatalf("expected dir mode 0700, got %o", dirInfo.Mode().Perm())
+		}
+		if fileInfo.Mode().Perm() != 0o600 {
+			t.Fatalf("expected vault mode 0600, got %o", fileInfo.Mode().Perm())
+		}
+	} else if fileInfo.IsDir() {
+		t.Fatalf("vault path must be a regular file")
 	}
 
 	secretVal := []byte("super-secret-token-value-12345")

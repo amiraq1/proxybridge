@@ -124,11 +124,18 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 		return code
 	}
 
+	// isInteractive reports whether a human operator is present at a real terminal.
+	// Automation (pipes, CI, agents) must never be treated as interactive: write and
+	// destructive actions would otherwise bypass the out-of-band approval gate.
 	isInteractive := func() bool {
 		if opts.nonInteractive || policy.IsMCPActor(opts.actor) {
 			return false
 		}
-		return true
+		f, ok := stdin.(*os.File)
+		if !ok {
+			return false
+		}
+		return term.IsTerminal(int(f.Fd()))
 	}
 
 	openService := func(ctx context.Context) (*runtimeDeps, error) {
@@ -756,6 +763,7 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 		Use:   "audit",
 		Short: "Inspect and verify append-only hash-chained audit logs",
 	}
+	var auditAnchorHash string
 	auditVerifyCmd := &cobra.Command{
 		Use:   "verify",
 		Short: "Verify SHA-256 hash chain integrity across audit_log",
@@ -776,15 +784,55 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 				}
 				return err
 			}
+			if trimAnchor := strings.TrimSpace(auditAnchorHash); trimAnchor != "" {
+				if !strings.EqualFold(res.LastEntryHash, trimAnchor) {
+					err := pberrors.NewAuditTampered("audit anchor mismatch: chain was truncated or re-chained since the anchor was taken")
+					if opts.jsonOut {
+						exitCode = writeOutput(lastCmdName, res, err, nil)
+						return errSilentHandled{code: exitCode}
+					}
+					return err
+				}
+			}
 			if !opts.jsonOut {
-				_, _ = fmt.Fprintf(stdout, "valid=%t checked=%d last_seq=%d\n", res.Valid, res.CheckedCount, res.LastSeq)
+				_, _ = fmt.Fprintf(stdout, "valid=%t checked=%d last_seq=%d last_entry_hash=%s\n", res.Valid, res.CheckedCount, res.LastSeq, res.LastEntryHash)
 				return nil
 			}
 			exitCode = writeOutput(lastCmdName, res, nil, nil)
 			return nil
 		},
 	}
-	auditCmd.AddCommand(auditVerifyCmd)
+	auditVerifyCmd.Flags().StringVar(&auditAnchorHash, "anchor-hash", "", "Expected last entry_hash from a previously stored audit anchor")
+
+	auditAnchorCmd := &cobra.Command{
+		Use:   "anchor",
+		Short: "Print the latest audit chain position (seq, entry_hash, timestamp) for external anchoring",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			lastCmdName = "proxybridge audit anchor"
+			deps, err := openService(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer func() { _ = deps.store.Close() }()
+
+			anchor, err := deps.service.AuditAnchor(cmd.Context(), opts.actor)
+			if err != nil {
+				if opts.jsonOut {
+					exitCode = writeOutput(lastCmdName, nil, err, nil)
+					return errSilentHandled{code: exitCode}
+				}
+				return err
+			}
+			if !opts.jsonOut {
+				_, _ = fmt.Fprintf(stdout, "seq=%d entry_hash=%s timestamp=%s\n", anchor.Seq, anchor.EntryHash, anchor.Timestamp.Format(contracts.TimestampLayout()))
+				return nil
+			}
+			exitCode = writeOutput(lastCmdName, anchor, nil, nil)
+			return nil
+		},
+	}
+	auditCmd.AddCommand(auditVerifyCmd, auditAnchorCmd)
 
 	// --- diag commands ---
 	diagCmd := &cobra.Command{
@@ -1106,7 +1154,6 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 		Short: "Model Context Protocol (MCP) server commands",
 	}
 	var mcpClientName string
-	var mcpAllowLoopback bool
 	mcpServeCmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run client-agnostic JSON-RPC 2.0 MCP server over stdio",
@@ -1126,9 +1173,8 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 				defer func() { _ = deps.vault.Lock() }()
 			}
 
-			sessions := proxy.NewSessionManager(proxy.ForwarderOptions{
-				AllowLoopbackForTest: mcpAllowLoopback,
-			})
+			// MCP clients are untrusted callers: loopback/RFC1918 egress is never enabled here.
+			sessions := proxy.NewSessionManager(proxy.ForwarderOptions{})
 			sessions.SetExpireHook(func(sessionID, proxyID, ownerActor string) {
 				deps.service.RecordAuditEvent(context.Background(), ownerActor, "proxybridge mcp serve", contracts.ScopeWrite, "broker.session_expire", sessionID, "success", map[string]string{
 					"proxy_id": proxyID,
@@ -1141,7 +1187,7 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 				ServerVersion:        buildVersion,
 				ClientName:           mcpClientName,
 				ClientNameExplicit:   clientExplicit,
-				AllowLoopbackForTest: mcpAllowLoopback,
+				AllowLoopbackForTest: false,
 			})
 			if err := srv.Serve(cmd.Context(), stdin, stdout, stderr); err != nil {
 				return pberrors.NewGeneral("mcp server terminated with error", err)
@@ -1151,7 +1197,6 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 		},
 	}
 	mcpServeCmd.Flags().StringVar(&mcpClientName, "client-name", "stdio-client", "Default MCP client name used in audit attribution")
-	mcpServeCmd.Flags().BoolVar(&mcpAllowLoopback, "allow-loopback", false, "Allow loopback targets (for local testing)")
 	mcpCmd.AddCommand(mcpServeCmd)
 
 	// --- vault commands ---
