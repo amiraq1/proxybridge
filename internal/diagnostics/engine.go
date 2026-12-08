@@ -30,7 +30,9 @@ const (
 	DefaultIPEndpoint = proxy.DefaultIPCheckURL
 	DefaultDNSHost    = "example.com"
 	DefaultSamples    = 3
+	MaxSamples        = 50
 	DefaultTimeout    = 10 * time.Second
+	MaxTimeout        = 120 * time.Second
 )
 
 const (
@@ -73,6 +75,46 @@ func NewEngine(opts proxy.ForwarderOptions) *Engine {
 func (e *Engine) WithResolver(r DNSResolver) {
 	if r != nil {
 		e.resolver = r
+	}
+}
+
+// WithOptions returns a shallow copy of Engine with updated ForwarderOptions (preserving resolver).
+func (e *Engine) WithOptions(opts proxy.ForwarderOptions) *Engine {
+	if opts.DialTimeout <= 0 {
+		opts.DialTimeout = e.opts.DialTimeout
+	}
+	if opts.LookupIPs == nil {
+		opts.LookupIPs = e.opts.LookupIPs
+	}
+	return &Engine{
+		opts:     opts,
+		resolver: e.resolver,
+	}
+}
+
+// WithRunnerAllowedCIDRs implements core.EgressCIDRDiagnosticsRunner.
+func (e *Engine) WithRunnerAllowedCIDRs(cidrs []string) core.DiagnosticsRunner {
+	return e.withCIDRStrings(cidrs)
+}
+
+// WithTesterAllowedCIDRs implements core.EgressCIDRProxyTester.
+func (e *Engine) WithTesterAllowedCIDRs(cidrs []string) core.ProxyTester {
+	return e.withCIDRStrings(cidrs)
+}
+
+func (e *Engine) withCIDRStrings(cidrs []string) *Engine {
+	parsed := proxy.ParseCIDRStrings(cidrs)
+	if len(parsed) == 0 {
+		return e
+	}
+	opts := e.opts
+	merged := make([]netip.Prefix, 0, len(opts.AllowedCIDRs)+len(parsed))
+	merged = append(merged, opts.AllowedCIDRs...)
+	merged = append(merged, parsed...)
+	opts.AllowedCIDRs = merged
+	return &Engine{
+		opts:     opts,
+		resolver: e.resolver,
 	}
 }
 
@@ -119,6 +161,9 @@ func (e *Engine) TestConnectivity(ctx context.Context, cred provider.ResolvedCre
 // Run executes reachability/latency samples, exit-IP comparison, DNS resolution (+ optional leak check),
 // and health classification without exposing proxy URLs or upstream credentials.
 func (e *Engine) Run(ctx context.Context, cred *provider.ResolvedCredential, cfg core.DiagnosticsConfig) (contracts.DiagnosticsReport, error) {
+	if cfg.Samples > MaxSamples {
+		return contracts.DiagnosticsReport{}, pberrors.NewValidation(fmt.Sprintf("samples cannot exceed %d", MaxSamples), nil)
+	}
 	cfg = e.normalizeConfig(cfg)
 
 	mode := "direct"
@@ -134,21 +179,21 @@ func (e *Engine) Run(ctx context.Context, cred *provider.ResolvedCredential, cfg
 		CheckedAt:        time.Now().UTC(),
 	}
 
-	if err := e.validateURLTarget(cfg.TargetURL); err != nil {
+	if err := e.validateURLTarget(ctx, cfg.TargetURL, cred == nil); err != nil {
 		return report, err
 	}
 	if !isDisabled(cfg.IPEndpoint) {
-		if err := e.validateURLTarget(cfg.IPEndpoint); err != nil {
+		if err := e.validateURLTarget(ctx, cfg.IPEndpoint, cred == nil); err != nil {
 			return report, err
 		}
 	}
 	if cfg.CheckDNSLeak && strings.TrimSpace(cfg.DNSLeakEndpoint) != "" {
-		if err := e.validateURLTarget(cfg.DNSLeakEndpoint); err != nil {
+		if err := e.validateURLTarget(ctx, cfg.DNSLeakEndpoint, cred == nil); err != nil {
 			return report, err
 		}
 	}
 
-	httpClient, cleanup, err := e.buildHTTPClient(cred, cfg.Timeout)
+	httpClient, cleanup, err := e.buildHTTPClient(ctx, cred, cfg.Timeout)
 	if err != nil {
 		return report, err
 	}
@@ -161,6 +206,12 @@ func (e *Engine) Run(ctx context.Context, cred *provider.ResolvedCredential, cfg
 	var lastHTTPStatus int
 
 	for i := 1; i <= cfg.Samples; i++ {
+		if err := ctx.Err(); err != nil {
+			if firstFailureKind == "" {
+				firstFailureKind = FailureTimeout
+			}
+			break
+		}
 		sample := e.probeOnce(ctx, httpClient, cfg.TargetURL, cfg.Timeout, i)
 		samples = append(samples, sample)
 		if sample.HTTPStatus > 0 {
@@ -222,16 +273,18 @@ func (e *Engine) Run(ctx context.Context, cred *provider.ResolvedCredential, cfg
 			report.ExitIP = ip
 		}
 		if cred != nil && cfg.CompareDirect {
-			directClient, directCleanup, dErr := e.buildHTTPClient(nil, cfg.Timeout)
-			if dErr == nil {
-				if directIP, dirErr := e.fetchExitIP(ctx, directClient, cfg.IPEndpoint, cfg.Timeout); dirErr == nil {
-					report.DirectExitIP = directIP
-					if report.ExitIP != "" {
-						diff := report.DirectExitIP != report.ExitIP
-						report.DirectVsProxyDiff = &diff
+			if err := e.validateURLTarget(ctx, cfg.IPEndpoint, true); err == nil {
+				directClient, directCleanup, dErr := e.buildHTTPClient(ctx, nil, cfg.Timeout)
+				if dErr == nil {
+					if directIP, dirErr := e.fetchExitIP(ctx, directClient, cfg.IPEndpoint, cfg.Timeout); dirErr == nil {
+						report.DirectExitIP = directIP
+						if report.ExitIP != "" {
+							diff := report.DirectExitIP != report.ExitIP
+							report.DirectVsProxyDiff = &diff
+						}
 					}
+					directCleanup()
 				}
-				directCleanup()
 			}
 		}
 	}
@@ -425,18 +478,20 @@ func (e *Engine) fetchDNSLeakIP(ctx context.Context, client *http.Client, endpoi
 	if err := json.Unmarshal(body, &payload); err == nil {
 		for _, candidate := range []string{payload.DNSIP, payload.IP} {
 			if addr, pErr := netip.ParseAddr(strings.TrimSpace(candidate)); pErr == nil {
-				return addr.String(), nil
+				return addr.Unmap().String(), nil
 			}
 		}
 	}
 	return "", errors.New("dns leak response lacked valid IP")
 }
 
-func (e *Engine) buildHTTPClient(cred *provider.ResolvedCredential, timeout time.Duration) (*http.Client, func(), error) {
+func (e *Engine) buildHTTPClient(ctx context.Context, cred *provider.ResolvedCredential, timeout time.Duration) (*http.Client, func(), error) {
 	tr := &http.Transport{
 		TLSHandshakeTimeout: timeout,
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 
+	opts := e.effectiveOptions(timeout)
 	var upURL *url.URL
 	if cred != nil {
 		var err error
@@ -444,8 +499,12 @@ func (e *Engine) buildHTTPClient(cred *provider.ResolvedCredential, timeout time
 		if err != nil {
 			return nil, func() {}, err
 		}
+		if proxy.IsTargetBlockedWithLookup(ctx, upURL.Hostname(), opts) {
+			upURL.User = nil
+			return nil, func() {}, pberrors.NewPolicyDenied("upstream proxy host blocked by egress policy")
+		}
 	}
-	if err := proxy.ConfigureTransport(tr, upURL, timeout); err != nil {
+	if err := proxy.ConfigureTransportWithOptions(tr, upURL, opts); err != nil {
 		if upURL != nil {
 			upURL.User = nil
 		}
@@ -460,12 +519,36 @@ func (e *Engine) buildHTTPClient(cred *provider.ResolvedCredential, timeout time
 		}
 	}
 	return &http.Client{
-		Transport: tr,
-		Timeout:   timeout,
+		Transport:     tr,
+		Timeout:       timeout,
+		CheckRedirect: proxy.CheckRedirectPolicy(opts),
 	}, cleanup, nil
 }
 
-func (e *Engine) validateURLTarget(rawURL string) error {
+func (e *Engine) effectiveOptions(timeout time.Duration) proxy.ForwarderOptions {
+	opts := e.opts
+	if timeout > 0 {
+		opts.DialTimeout = timeout
+	}
+	if opts.LookupIPs == nil && e.resolver != nil && e.resolver != net.DefaultResolver {
+		opts.LookupIPs = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			ips, err := e.resolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]netip.Addr, 0, len(ips))
+			for _, ip := range ips {
+				if a, ok := netip.AddrFromSlice(ip.IP); ok {
+					out = append(out, a)
+				}
+			}
+			return out, nil
+		}
+	}
+	return opts
+}
+
+func (e *Engine) validateURLTarget(ctx context.Context, rawURL string, withDNSLookup bool) error {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return pberrors.NewValidation("invalid diagnostic target URL", err)
@@ -473,7 +556,17 @@ func (e *Engine) validateURLTarget(rawURL string) error {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return pberrors.NewValidation("diagnostic target URL scheme must be http or https", nil)
 	}
-	if proxy.IsTargetBlocked(u.Hostname(), e.opts) {
+	if u.User != nil {
+		return pberrors.NewValidation("diagnostic target URL must not contain userinfo", nil)
+	}
+	opts := e.effectiveOptions(e.opts.DialTimeout)
+	if withDNSLookup {
+		if proxy.IsTargetBlockedWithLookup(ctx, u.Hostname(), opts) {
+			return pberrors.NewPolicyDenied("diagnostic target blocked by egress policy")
+		}
+		return nil
+	}
+	if proxy.IsTargetBlocked(u.Hostname(), opts) {
 		return pberrors.NewPolicyDenied("diagnostic target blocked by egress policy")
 	}
 	return nil
@@ -497,6 +590,8 @@ func (e *Engine) normalizeConfig(cfg core.DiagnosticsConfig) core.DiagnosticsCon
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
+	} else if cfg.Timeout > MaxTimeout {
+		cfg.Timeout = MaxTimeout
 	}
 	return cfg
 }
