@@ -44,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -264,6 +265,14 @@ private fun DiagnosticsControlsCard(
                     )
                 } else {
                     val selectedDisplay = selectedProxy?.let { formatProxyOption(it) }.orEmpty()
+                    Text(
+                        text = stringResource(
+                            R.string.diag_proxy_picker_label_fmt,
+                            activeProxies.size
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     ExposedDropdownMenuBox(
                         expanded = proxyDropdownExpanded,
                         onExpandedChange = { proxyDropdownExpanded = !proxyDropdownExpanded }
@@ -272,14 +281,6 @@ private fun DiagnosticsControlsCard(
                             value = selectedDisplay,
                             onValueChange = {},
                             readOnly = true,
-                            label = {
-                                Text(
-                                    stringResource(
-                                        R.string.diag_proxy_picker_label_fmt,
-                                        activeProxies.size
-                                    )
-                                )
-                            },
                             trailingIcon = {
                                 ExposedDropdownMenuDefaults.TrailingIcon(expanded = proxyDropdownExpanded)
                             },
@@ -287,6 +288,7 @@ private fun DiagnosticsControlsCard(
                             modifier = Modifier
                                 .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                                 .fillMaxWidth()
+                                .testTag("diag_proxy_picker")
                         )
                         ExposedDropdownMenu(
                             expanded = proxyDropdownExpanded,

@@ -9,9 +9,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -131,8 +130,8 @@ class OperatorUiComposeTest {
         }
 
         composeTestRule.onNodeWithText("Proxy").performClick()
-        composeTestRule.onAllNodesWithText("Proxy target (5 available)", useUnmergedTree = true).onFirst().assertIsDisplayed()
-        composeTestRule.onNodeWithText("Node-1 (HTTPS • px_0195a…0001)").performClick()
+        composeTestRule.onNodeWithText("Proxy target (5 available)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("diag_proxy_picker").performClick()
         composeTestRule.onNodeWithText("Node-5 (HTTPS • px_0195a…0005)").performClick()
         composeTestRule.onNodeWithText("Run Proxy Check").performScrollTo().performClick()
         assertEquals("px_0195a8f29b410005", ranProxyId)
