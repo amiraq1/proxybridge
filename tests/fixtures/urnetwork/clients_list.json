@@ -1,0 +1,14 @@
+{
+  "clients": [
+    {
+      "client_id": "00000000-0000-0000-0000-000000000001",
+      "device_id": "00000000-0000-0000-0000-000000000002",
+      "network_id": "00000000-0000-0000-0000-000000000003",
+      "description": "pb-correlation-tag-001",
+      "device_name": "redacted-device-01",
+      "device_spec": "redacted-spec",
+      "create_time": "2026-12-08T00:00:00Z",
+      "auth_time": "2026-12-08T00:00:00Z"
+    }
+  ]
+}
