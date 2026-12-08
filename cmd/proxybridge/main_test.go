@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -219,4 +222,146 @@ func mustSerialize(t *testing.T, v any) string {
 		t.Fatalf("json marshal failed: %v", err)
 	}
 	return string(b)
+}
+
+func makePipeFD(t *testing.T, payload string) int {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe failed: %v", err)
+	}
+	if _, err := w.WriteString(payload); err != nil {
+		_ = r.Close()
+		_ = w.Close()
+		t.Fatalf("pipe write failed: %v", err)
+	}
+	_ = w.Close()
+	dupFD, err := syscall.Dup(int(r.Fd()))
+	_ = r.Close()
+	if err != nil {
+		t.Fatalf("syscall.Dup failed: %v", err)
+	}
+	return dupFD
+}
+
+func TestCLIHardeningFlagsDenyVaultRotateAndReconcile(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "cli.db")
+	vaultPath := filepath.Join(dir, "vault.enc")
+
+	// 1. Reject insecure --base-url on non-loopback http:// and reject --passphrase-fd <= 2.
+	var out, errBuf bytes.Buffer
+	code := Execute([]string{"status", "--json", "--db", dbPath, "--vault", vaultPath, "--base-url", "http://evil.example.com"}, &out, &errBuf)
+	if code != contracts.ExitUsageValidation {
+		t.Fatalf("expected ExitUsageValidation for non-loopback http --base-url, got %d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if _, err := readPassphrase(0, &errBuf, false); err == nil {
+		t.Fatal("expected readPassphrase(0) to reject standard stdin fd")
+	}
+
+	// 2. Post-'--' --json must not force JSON envelope on CLI parsing.
+	if hasPreDashJSONFlag([]string{"exec", "--proxy", "px_1", "--", "curl", "--json", "{}"}) {
+		t.Fatal("hasPreDashJSONFlag must ignore --json after '--'")
+	}
+	if !hasPreDashJSONFlag([]string{"status", "--json"}) {
+		t.Fatal("hasPreDashJSONFlag missed --json before '--'")
+	}
+
+	// 3. Seed vault + pending approval, exercise approval deny + vault rotate + reconcile via CLI.
+	store, err := storage.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenSQLite failed: %v", err)
+	}
+	vault := secrets.NewVaultStore(vaultPath)
+	oldPass := []byte("init-pass-1")
+	newPass := []byte("rotated-pass-2")
+	if err := vault.Init(ctx, oldPass); err != nil {
+		t.Fatalf("vault.Init failed: %v", err)
+	}
+	_ = vault.Lock()
+
+	pol := policy.NewEngine(store, 2*time.Minute)
+	dec, err := pol.Evaluate(ctx, core.PolicyRequest{
+		Actor:       "mcp:agent",
+		Command:     "proxybridge proxy create",
+		Action:      "proxy.create",
+		Scope:       contracts.ScopeWrite,
+		TargetID:    "prov_mock",
+		ParamsHash:  "hash_deny_cli",
+		Interactive: false,
+	})
+	if err != nil || dec.ApprovalID == "" {
+		t.Fatalf("Evaluate pending approval failed: %+v err=%v", dec, err)
+	}
+	_ = store.Close()
+
+	// Exercise approval deny
+	out.Reset()
+	errBuf.Reset()
+	code = Execute([]string{"approval", "deny", "--id", dec.ApprovalID, "--note", "cli-denied", "--json", "--db", dbPath, "--vault", vaultPath}, &out, &errBuf)
+	if code != contracts.ExitSuccess || !strings.Contains(out.String(), `"denied"`) {
+		t.Fatalf("approval deny failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+
+	// Exercise vault rotate: destructive operation requires out-of-band approval first.
+	oldFD1 := makePipeFD(t, string(oldPass)+"\n")
+	newFD1 := makePipeFD(t, string(newPass)+"\n")
+	out.Reset()
+	errBuf.Reset()
+	code = Execute([]string{
+		"vault", "rotate",
+		"--passphrase-fd", strconv.Itoa(oldFD1),
+		"--new-passphrase-fd", strconv.Itoa(newFD1),
+		"--json", "--db", dbPath, "--vault", vaultPath,
+	}, &out, &errBuf)
+	if code != contracts.ExitPolicyOrApproval {
+		t.Fatalf("expected ExitPolicyOrApproval for unapproved vault rotate, got code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	var rotChallenge contracts.ResponseEnvelope
+	if err := json.Unmarshal(out.Bytes(), &rotChallenge); err != nil || rotChallenge.Approval == nil {
+		t.Fatalf("expected pending approval envelope, got err=%v out=%s", err, out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = Execute([]string{"approval", "approve", "--id", rotChallenge.Approval.ApprovalID, "--json", "--db", dbPath, "--vault", vaultPath}, &out, &errBuf)
+	if code != contracts.ExitSuccess {
+		t.Fatalf("approval approve for vault rotate failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+
+	// Re-run vault rotate with approved ID.
+	oldFD2 := makePipeFD(t, string(oldPass)+"\n")
+	newFD2 := makePipeFD(t, string(newPass)+"\n")
+	out.Reset()
+	errBuf.Reset()
+	code = Execute([]string{
+		"vault", "rotate",
+		"--approval-id", rotChallenge.Approval.ApprovalID,
+		"--passphrase-fd", strconv.Itoa(oldFD2),
+		"--new-passphrase-fd", strconv.Itoa(newFD2),
+		"--json", "--db", dbPath, "--vault", vaultPath,
+	}, &out, &errBuf)
+	if code != contracts.ExitSuccess || !strings.Contains(out.String(), `"rotated"`) {
+		t.Fatalf("approved vault rotate failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+
+	vVerify := secrets.NewVaultStore(vaultPath)
+	if err := vVerify.Unlock(ctx, oldPass); err == nil {
+		t.Fatal("old passphrase still unlocked vault after CLI vault rotate")
+	}
+	if err := vVerify.Unlock(ctx, newPass); err != nil {
+		t.Fatalf("new passphrase failed after CLI vault rotate: %v", err)
+	}
+
+	// Exercise reconcile command on clean state
+	out.Reset()
+	errBuf.Reset()
+	code = Execute([]string{"reconcile", "--json", "--db", dbPath, "--vault", vaultPath}, &out, &errBuf)
+	if code != contracts.ExitSuccess {
+		t.Fatalf("reconcile failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
 }
