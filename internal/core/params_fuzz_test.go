@@ -14,6 +14,9 @@ func FuzzParamsHashCanonicalization(f *testing.F) {
 	f.Add("", "destructive", "target|sep", "a|b", "c=d", "e", "f")
 
 	f.Fuzz(func(t *testing.T, action, scopeStr, targetRef, k1, v1, k2, v2 string) {
+		if k1 == k2 {
+			k2 = k2 + "_alt"
+		}
 		scope := contracts.Scope(scopeStr)
 		m1 := map[string]string{k1: v1, k2: v2}
 		m2 := map[string]string{k2: v2, k1: v1}
