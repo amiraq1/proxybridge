@@ -114,4 +114,27 @@
     <string name="proxy_field_std_url">Proxy URL (https://user:pass@host:port)</string>
     <string name="proxy_action_import_confirm">Import</string>
     <string name="proxy_not_available">n/a</string>
+
+    <!-- Diagnostics Screen -->
+    <string name="diag_target_label">Target</string>
+    <string name="diag_target_direct">Direct</string>
+    <string name="diag_target_proxy">Proxy</string>
+    <string name="diag_no_proxy_available">No HTTP/HTTPS/SOCKS5 proxy available yet.</string>
+    <string name="diag_samples_label">Samples</string>
+    <string name="diag_samples_opt_fmt">%1$d</string>
+    <string name="diag_compare_direct">Compare direct vs proxied exit IP</string>
+    <string name="diag_action_run_direct">Run Direct Check</string>
+    <string name="diag_action_run_proxy">Run Proxy Check</string>
+    <string name="diag_latest_title_fmt">Latest Run (%1$s)</string>
+    <string name="diag_latency_fmt">min %1$d ms • avg %2$d ms • max %3$d ms • jitter %4$d ms</string>
+    <string name="diag_samples_rate_fmt">samples: %1$d/%2$d (%3$d%%)</string>
+    <string name="diag_exit_ips_fmt">exit_ip: %1$s • direct_ip: %2$s • diff: %3$s</string>
+    <string name="diag_dns_ok">DNS OK</string>
+    <string name="diag_dns_failed">DNS Error</string>
+    <string name="diag_dns_details_fmt">%1$s (%2$d ms): %3$s</string>
+    <string name="diag_history_heading">Recent History</string>
+    <string name="diag_history_meta_fmt">%1$s • avg %2$d ms • %3$d%%</string>
+    <string name="diag_history_sub_fmt">proxy: %1$s • exit: %2$s</string>
+    <string name="diag_empty_title">No diagnostics runs yet</string>
+    <string name="diag_empty_helper">Run a Direct or Proxy check above to inspect latency, exit IP, and DNS health.</string>
 </resources>

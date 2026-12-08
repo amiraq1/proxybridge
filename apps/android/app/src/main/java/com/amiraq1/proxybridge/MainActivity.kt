@@ -152,10 +152,7 @@ private fun ProxyBridgeApp(
             )
 
             NavDestination.Diagnostics -> DiagnosticsScreen(
-                proxies = state.proxies,
-                lastReport = state.lastDiagnostics,
-                history = state.diagnosticsHistory,
-                isBusy = state.isBusy,
+                state = state,
                 onRunDiagnostics = { pxId, samples, compareDirect ->
                     viewModel.runDiagnostics(pxId, samples, compareDirect)
                 }
