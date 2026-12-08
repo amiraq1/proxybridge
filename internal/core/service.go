@@ -1149,26 +1149,22 @@ func (s *Service) ListApprovals(ctx context.Context, status string) ([]contracts
 	}
 	out := make([]contracts.ApprovalSummary, 0, len(records))
 	for _, r := range records {
-		out = append(out, contracts.ApprovalSummary{
-			ApprovalID:   r.ApprovalID,
-			Action:       r.Action,
-			Scope:        r.Scope,
-			TargetRef:    r.TargetRef,
-			ParamsHash:   r.ParamsHash,
-			RequestedBy:  r.RequestedBy,
-			Status:       r.Status,
-			CreatedAt:    r.CreatedAt,
-			ExpiresAt:    r.ExpiresAt,
-			DecidedAt:    r.DecidedAt,
-			ConsumedAt:   r.ConsumedAt,
-			DecisionNote: s.sanitizeLabel(r.DecisionNote),
-		})
+		out = append(out, s.approvalToSummary(r))
 	}
 	return out, nil
 }
 
 // ApproveRequest approves an out-of-band pending request and records an audit event.
 func (s *Service) ApproveRequest(ctx context.Context, approvalID, actor, note string) (contracts.ApprovalSummary, error) {
+	return s.decideRequest(ctx, approvalID, actor, note, true)
+}
+
+// DenyRequest denies an out-of-band pending request and records an audit event.
+func (s *Service) DenyRequest(ctx context.Context, approvalID, actor, note string) (contracts.ApprovalSummary, error) {
+	return s.decideRequest(ctx, approvalID, actor, note, false)
+}
+
+func (s *Service) decideRequest(ctx context.Context, approvalID, actor, note string, approve bool) (contracts.ApprovalSummary, error) {
 	if strings.TrimSpace(approvalID) == "" {
 		return contracts.ApprovalSummary{}, pberrors.NewValidation("approval_id is required", nil)
 	}
@@ -1176,15 +1172,29 @@ func (s *Service) ApproveRequest(ctx context.Context, approvalID, actor, note st
 		return contracts.ApprovalSummary{}, pberrors.NewGeneral("policy engine not configured", nil)
 	}
 	opActor := defaultActor(actor)
-	if err := s.policy.Approve(ctx, approvalID, opActor, s.sanitizeLabel(note)); err != nil {
-		s.recordAudit(ctx, opActor, "proxybridge approval approve", contracts.ScopeWrite, "approval.approve", approvalID, approvalID, "denied", map[string]string{
+	cleanNote := s.sanitizeLabel(note)
+
+	cmdName := "proxybridge approval deny"
+	action := "approval.deny"
+	targetStatus := "denied"
+	var err error
+	if approve {
+		cmdName = "proxybridge approval approve"
+		action = "approval.approve"
+		targetStatus = "approved"
+		err = s.policy.Approve(ctx, approvalID, opActor, cleanNote)
+	} else {
+		err = s.policy.Deny(ctx, approvalID, opActor, cleanNote)
+	}
+	if err != nil {
+		s.recordAudit(ctx, opActor, cmdName, contracts.ScopeWrite, action, approvalID, approvalID, "denied", map[string]string{
 			"reason": "approval decision failed",
 		})
 		return contracts.ApprovalSummary{}, err
 	}
 
-	s.recordAudit(ctx, opActor, "proxybridge approval approve", contracts.ScopeWrite, "approval.approve", approvalID, approvalID, "success", map[string]string{
-		"status": "approved",
+	s.recordAudit(ctx, opActor, cmdName, contracts.ScopeWrite, action, approvalID, approvalID, "success", map[string]string{
+		"status": targetStatus,
 	})
 
 	all, err := s.repo.ListApprovals(ctx, "")
@@ -1193,23 +1203,27 @@ func (s *Service) ApproveRequest(ctx context.Context, approvalID, actor, note st
 	}
 	for _, r := range all {
 		if r.ApprovalID == approvalID {
-			return contracts.ApprovalSummary{
-				ApprovalID:   r.ApprovalID,
-				Action:       r.Action,
-				Scope:        r.Scope,
-				TargetRef:    r.TargetRef,
-				ParamsHash:   r.ParamsHash,
-				RequestedBy:  r.RequestedBy,
-				Status:       r.Status,
-				CreatedAt:    r.CreatedAt,
-				ExpiresAt:    r.ExpiresAt,
-				DecidedAt:    r.DecidedAt,
-				ConsumedAt:   r.ConsumedAt,
-				DecisionNote: s.sanitizeLabel(r.DecisionNote),
-			}, nil
+			return s.approvalToSummary(r), nil
 		}
 	}
-	return contracts.ApprovalSummary{ApprovalID: approvalID, Status: "approved"}, nil
+	return contracts.ApprovalSummary{ApprovalID: approvalID, Status: targetStatus}, nil
+}
+
+func (s *Service) approvalToSummary(r ApprovalRecord) contracts.ApprovalSummary {
+	return contracts.ApprovalSummary{
+		ApprovalID:   r.ApprovalID,
+		Action:       r.Action,
+		Scope:        r.Scope,
+		TargetRef:    r.TargetRef,
+		ParamsHash:   r.ParamsHash,
+		RequestedBy:  r.RequestedBy,
+		Status:       r.Status,
+		CreatedAt:    r.CreatedAt,
+		ExpiresAt:    r.ExpiresAt,
+		DecidedAt:    r.DecidedAt,
+		ConsumedAt:   r.ConsumedAt,
+		DecisionNote: s.sanitizeLabel(r.DecisionNote),
+	}
 }
 
 type ImportResourceInput struct {

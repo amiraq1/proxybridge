@@ -174,3 +174,38 @@ func TestCreateAndDestructiveDeleteOutOfBandApproval(t *testing.T) {
 		t.Fatalf("expected exit code 3 on approval replay, got %d (%v)", pberrors.ExitCodeOf(err), err)
 	}
 }
+
+func TestDenyRequestUpdatesStatusAndAudits(t *testing.T) {
+	svc, _, _, _, _ := setupCoreFixture(t)
+	ctx := context.Background()
+
+	_, pending, err := svc.CreateHostedProxy(ctx, core.CreateHostedProxyInput{
+		Actor:       "android:local",
+		Interactive: false,
+		ProviderID:  "prov_mock",
+		Protocol:    provider.ProtocolHTTPS,
+		Label:       "deny-me",
+	})
+	if err == nil || pending == nil {
+		t.Fatalf("expected pending approval, got pending=%+v err=%v", pending, err)
+	}
+
+	denied, err := svc.DenyRequest(ctx, pending.ApprovalID, "android:operator", "rejected by operator")
+	if err != nil {
+		t.Fatalf("DenyRequest failed: %v", err)
+	}
+	if denied.Status != "denied" || denied.DecisionNote != "rejected by operator" {
+		t.Fatalf("unexpected denied summary: %+v", denied)
+	}
+
+	if _, _, err := svc.CreateHostedProxy(ctx, core.CreateHostedProxyInput{
+		Actor:       "android:local",
+		Interactive: false,
+		ApprovalID:  pending.ApprovalID,
+		ProviderID:  "prov_mock",
+		Protocol:    provider.ProtocolHTTPS,
+		Label:       "deny-me",
+	}); pberrors.ExitCodeOf(err) != contracts.ExitPolicyOrApproval {
+		t.Fatalf("expected exit code 3 when using denied approval, got %d (%v)", pberrors.ExitCodeOf(err), err)
+	}
+}

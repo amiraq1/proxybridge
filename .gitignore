@@ -4,3 +4,9 @@ bin/
 *.enc
 .env
 *.tmp
+apps/android/.gradle/
+apps/android/**/build/
+apps/android/local.properties
+apps/android/app/libs/*.aar
+apps/android/app/libs/*-sources.jar
+*.apk
