@@ -79,6 +79,7 @@
     <string name="dash_pending_write_hint">Out-of-band biometric confirmation required before requested operations proceed.</string>
     <string name="dash_pending_action">Review Approvals</string>
     <string name="dash_audit_section">Integrity</string>
+    <string name="dash_audit_title">Tamper-Evident Audit Chain</string>
     <string name="dash_audit_headline_valid">Chain intact</string>
     <string name="dash_audit_headline_mismatch">Mismatch</string>
     <string name="dash_audit_headline_unverified">Not verified yet</string>
@@ -150,7 +151,7 @@
     <string name="proxy_tag_label">tag</string>
     <string name="proxy_location_fmt">Location: %1$s</string>
     <string name="proxy_delete_dialog_title">Delete Proxy</string>
-    <string name="proxy_delete_dialog_msg_fmt">Request destructive deletion of %1$s? Creates a pending approval; nothing is deleted until you confirm with biometrics.</string>
+    <string name="proxy_delete_consequence_fmt">Request destructive deletion of %1$s? Creates a pending approval; nothing is deleted until you confirm with biometrics.</string>
     <string name="proxy_create_dialog_title">Create HTTPS Proxy</string>
     <string name="proxy_field_label">Label</string>
     <string name="proxy_field_location">Location Code (optional)</string>
