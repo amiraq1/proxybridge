@@ -26,13 +26,13 @@ jobs:
       - name: Install Cosign
         uses: sigstore/cosign-installer@v3
 
-      - name: Run pure-Go test gate before release build
-        env:
-          CGO_ENABLED: "0"
+      - name: Run pure-Go and race test gates before release build
         run: |
           test -z "$(gofmt -l .)"
-          go vet ./...
-          go test -count=1 ./...
+          CGO_ENABLED=0 go mod verify
+          CGO_ENABLED=0 go vet ./...
+          CGO_ENABLED=0 go test -count=1 ./...
+          go test -race -count=1 ./...
 
       - name: Build release binaries (CGO_ENABLED=0)
         env:
@@ -59,7 +59,9 @@ jobs:
           build_target linux amd64 ""
           build_target linux arm64 ""
           build_target windows amd64 ".exe"
+          build_target windows arm64 ".exe"
           build_target darwin arm64 ""
+          build_target darwin amd64 ""
 
       - name: Generate SHA256SUMS.txt
         working-directory: dist
@@ -67,13 +69,18 @@ jobs:
           sha256sum proxybridge_* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Sign SHA256SUMS.txt with Cosign (keyless OIDC)
+      - name: Sign & verify SHA256SUMS.txt with Cosign (keyless OIDC)
         working-directory: dist
         run: |
           cosign sign-blob --yes \
             --output-signature SHA256SUMS.txt.sig \
             --output-certificate SHA256SUMS.txt.pem \
             --bundle SHA256SUMS.txt.bundle \
+            SHA256SUMS.txt
+          cosign verify-blob \
+            --bundle SHA256SUMS.txt.bundle \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/" \
             SHA256SUMS.txt
 
       - name: Publish GitHub Release

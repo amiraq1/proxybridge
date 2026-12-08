@@ -169,7 +169,8 @@ func TestM4StandardSOCKS5AndWireGuardProfileCanary(t *testing.T) {
 
 	socksAddr := startLocalSOCKS5Server(t, "socksuser", canarySOCKSPass)
 
-	binPath := filepath.Join(dir, "proxybridge-m4-test")
+	requireUnixPassFD(t)
+	binPath := filepath.Join(dir, testBinaryName("proxybridge-m4-test"))
 	buildCmd := exec.Command("go", "build", "-o", binPath, "./cmd/proxybridge")
 	buildCmd.Dir = ".."
 	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
@@ -222,8 +223,12 @@ func TestM4StandardSOCKS5AndWireGuardProfileCanary(t *testing.T) {
 		return code, outBuf.String(), errBuf.String()
 	}
 
-	// 1. Add standard and wireguard providers (no API token required).
-	code, out, errStr := runCLI("", false, "provider", "add", "standard", "--name", "manual-std", "--json")
+	runCLIWrapped := func(stdinText string, usePassFD bool) func(...string) (int, string, string) {
+		return func(args ...string) (int, string, string) { return runCLI(stdinText, usePassFD, args...) }
+	}
+
+	// 1. Add standard and wireguard providers (no API token required; approved out-of-band).
+	code, out, errStr := runWithApproval(t, "provider add standard", runCLIWrapped("", false), "provider", "add", "standard", "--name", "manual-std", "--json")
 	if code != 0 {
 		t.Fatalf("provider add standard failed (code=%d): out=%s err=%s", code, out, errStr)
 	}
@@ -233,7 +238,7 @@ func TestM4StandardSOCKS5AndWireGuardProfileCanary(t *testing.T) {
 	_ = json.Unmarshal([]byte(out), &stdProvEnv)
 	stdProvID := stdProvEnv.Data.ID
 
-	code, out, errStr = runCLI("", false, "provider", "add", "wireguard", "--name", "local-wg", "--json")
+	code, out, errStr = runWithApproval(t, "provider add wireguard", runCLIWrapped("", false), "provider", "add", "wireguard", "--name", "local-wg", "--json")
 	if code != 0 {
 		t.Fatalf("provider add wireguard failed (code=%d): out=%s err=%s", code, out, errStr)
 	}
@@ -245,7 +250,7 @@ func TestM4StandardSOCKS5AndWireGuardProfileCanary(t *testing.T) {
 
 	// 2. Import SOCKS5 proxy via --url-stdin
 	socksURL := "socks5://socksuser:" + canarySOCKSPass + "@" + socksAddr
-	code, out, errStr = runCLI(socksURL+"\n", true, "proxy", "import", "--provider", stdProvID, "--type", "socks5", "--name", "std-socks5", "--url-stdin", "--json")
+	code, out, errStr = runWithApproval(t, "proxy import socks5", runCLIWrapped(socksURL+"\n", true), "proxy", "import", "--provider", stdProvID, "--type", "socks5", "--name", "std-socks5", "--url-stdin", "--json")
 	if code != 0 {
 		t.Fatalf("proxy import socks5 failed (code=%d): out=%s err=%s", code, out, errStr)
 	}
@@ -317,7 +322,7 @@ func TestM4StandardSOCKS5AndWireGuardProfileCanary(t *testing.T) {
 		"Endpoint = 203.0.113.77:51820",
 		"AllowedIPs = 0.0.0.0/0",
 	}, "\n")
-	code, out, errStr = runCLI(wgConf+"\n", true, "profile", "import-wg", "--provider", wgProvID, "--name", "wg-home", "--conf-stdin", "--json")
+	code, out, errStr = runWithApproval(t, "profile import-wg", runCLIWrapped(wgConf+"\n", true), "profile", "import-wg", "--provider", wgProvID, "--name", "wg-home", "--conf-stdin", "--json")
 	if code != 0 {
 		t.Fatalf("profile import-wg failed (code=%d): out=%s err=%s", code, out, errStr)
 	}
@@ -349,7 +354,7 @@ func TestM4StandardSOCKS5AndWireGuardProfileCanary(t *testing.T) {
 	}
 
 	// 6. Calling exec on WireGuard profile MUST return Exit Code 5 (ErrUnsupported)!
-	code, out, _ = runCLI("", true, "exec", "--proxy", wgProfileID, "--json", "--", "echo", "hello")
+	code, out, _ = runWithApproval(t, "wg exec", runCLIWrapped("", true), "exec", "--proxy", wgProfileID, "--json", "--", "echo", "hello")
 	if code != int(contracts.ExitUnsupported) {
 		t.Fatalf("expected ExitUnsupported (5) on WireGuard exec, got %d (out=%s)", code, out)
 	}

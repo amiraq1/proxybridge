@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"proxybridge/internal/proxy"
 	"proxybridge/pkg/provider"
@@ -173,5 +175,193 @@ func TestForwarderAuthAndConnectivityAndExec(t *testing.T) {
 	}
 	if strings.Contains(envDump, upstreamSecret) || strings.Contains(envDump, "ur_user") {
 		t.Fatalf("UPSTREAM CREDENTIAL LEAKED INTO CHILD ENV:\n%s", envDump)
+	}
+}
+
+func TestSSRFAndObfuscatedLoopbackBlocked(t *testing.T) {
+	blockedTargets := []string{
+		"127.0.0.1",
+		"::1",
+		"[::ffff:127.0.0.1]",
+		"::ffff:169.254.169.254",
+		"0177.0.0.1",
+		"0x7f000001",
+		"2130706433",
+		"0.0.0.0",
+		"100.64.0.1",
+		"metadata.google.internal",
+		"svc.internal",
+		"printer.local",
+		"localhost",
+	}
+	for _, host := range blockedTargets {
+		if !proxy.IsTargetBlocked(host, proxy.ForwarderOptions{}) {
+			t.Fatalf("expected target host %q to be SSRF-blocked", host)
+		}
+	}
+	if !proxy.IsTargetBlockedWithLookup(context.Background(), "localhost", proxy.ForwarderOptions{}) {
+		t.Fatal("expected localhost to be blocked when AllowLoopbackForTest=false")
+	}
+	if proxy.IsTargetBlockedWithLookup(context.Background(), "127.0.0.1", proxy.ForwarderOptions{AllowLoopbackForTest: true}) {
+		t.Fatal("expected 127.0.0.1 allowed when AllowLoopbackForTest=true")
+	}
+
+	redirFn := proxy.CheckRedirectPolicy(proxy.ForwarderOptions{})
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/latest/meta-data", nil)
+	if err := redirFn(req, make([]*http.Request, 1)); err == nil {
+		t.Fatal("expected CheckRedirectPolicy to block redirect to 127.0.0.1")
+	}
+	pubReq, _ := http.NewRequest(http.MethodGet, "https://93.184.216.34/ok", nil)
+	if err := redirFn(pubReq, make([]*http.Request, 10)); err == nil {
+		t.Fatal("expected CheckRedirectPolicy to stop after >=10 redirects")
+	}
+}
+
+func TestForwarderCloseTerminatesHijackedTunnelAndSOCKS5Mux(t *testing.T) {
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "socks5-ok")
+	}))
+	defer targetSrv.Close()
+
+	upstreamProxy := startMockUpstreamProxy(t, "ur_user", "CANARY_SOCKS5_PASS")
+	defer upstreamProxy.Close()
+
+	upURL, _ := url.Parse(upstreamProxy.URL)
+	cred := provider.ResolvedCredential{
+		Track:    provider.TrackHostedProxy,
+		Protocol: provider.ProtocolHTTP,
+		Endpoint: upstreamProxy.URL,
+		Host:     upURL.Hostname(),
+		Username: "ur_user",
+		Password: "CANARY_SOCKS5_PASS",
+	}
+
+	fwd, err := proxy.StartForwarder(cred, proxy.ForwarderOptions{
+		AllowLoopbackForTest: true,
+		DialTimeout:          2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartForwarder failed: %v", err)
+	}
+	sUser, sPass := fwd.SessionCredentials()
+	tURL, _ := url.Parse(targetSrv.URL)
+
+	// 1. SOCKS5 NO AUTH (0x00) must be rejected with 0xFF.
+	cNoAuth, err := net.Dial("tcp", fwd.Addr())
+	if err != nil {
+		t.Fatalf("dial forwarder failed: %v", err)
+	}
+	_, _ = cNoAuth.Write([]byte{0x05, 0x01, 0x00})
+	var sel [2]byte
+	if _, err := io.ReadFull(cNoAuth, sel[:]); err != nil || sel != [2]byte{0x05, 0xFF} {
+		_ = cNoAuth.Close()
+		t.Fatalf("expected SOCKS5 0x05 0xFF rejection for NO AUTH, got %v err=%v", sel, err)
+	}
+	_ = cNoAuth.Close()
+
+	// 2. SOCKS5 wrong password must return 0x01 0x01 failure.
+	cBadAuth, err := net.Dial("tcp", fwd.Addr())
+	if err != nil {
+		t.Fatalf("dial forwarder failed: %v", err)
+	}
+	_, _ = cBadAuth.Write([]byte{0x05, 0x01, 0x02})
+	if _, err := io.ReadFull(cBadAuth, sel[:]); err != nil || sel != [2]byte{0x05, 0x02} {
+		_ = cBadAuth.Close()
+		t.Fatalf("expected SOCKS5 0x02 method selection, got %v err=%v", sel, err)
+	}
+	var badFrame bytes.Buffer
+	badFrame.Write([]byte{0x01, byte(len(sUser))})
+	badFrame.WriteString(sUser)
+	badFrame.WriteByte(byte(len("wrong")))
+	badFrame.WriteString("wrong")
+	_, _ = cBadAuth.Write(badFrame.Bytes())
+	var authRes [2]byte
+	if _, err := io.ReadFull(cBadAuth, authRes[:]); err != nil || authRes != [2]byte{0x01, 0x01} {
+		_ = cBadAuth.Close()
+		t.Fatalf("expected RFC 1929 auth failure [1,1], got %v err=%v", authRes, err)
+	}
+	_ = cBadAuth.Close()
+
+	// 3. Valid SOCKS5 auth + CONNECT tunnels HTTP traffic through upstream CONNECT proxy.
+	cSocks, err := net.Dial("tcp", fwd.Addr())
+	if err != nil {
+		t.Fatalf("dial forwarder failed: %v", err)
+	}
+	_, _ = cSocks.Write([]byte{0x05, 0x01, 0x02})
+	_, _ = io.ReadFull(cSocks, sel[:])
+	var goodFrame bytes.Buffer
+	goodFrame.Write([]byte{0x01, byte(len(sUser))})
+	goodFrame.WriteString(sUser)
+	goodFrame.WriteByte(byte(len(sPass)))
+	goodFrame.WriteString(sPass)
+	_, _ = cSocks.Write(goodFrame.Bytes())
+	if _, err := io.ReadFull(cSocks, authRes[:]); err != nil || authRes != [2]byte{0x01, 0x00} {
+		_ = cSocks.Close()
+		t.Fatalf("expected RFC 1929 auth success [1,0], got %v err=%v", authRes, err)
+	}
+	hostStr, portStr, _ := net.SplitHostPort(tURL.Host)
+	portNum := 0
+	for i := 0; i < len(portStr); i++ {
+		portNum = portNum*10 + int(portStr[i]-'0')
+	}
+	var reqBuf bytes.Buffer
+	reqBuf.Write([]byte{0x05, 0x01, 0x00, 0x03, byte(len(hostStr))})
+	reqBuf.WriteString(hostStr)
+	var pBytes [2]byte
+	binary.BigEndian.PutUint16(pBytes[:], uint16(portNum))
+	reqBuf.Write(pBytes[:])
+	_, _ = cSocks.Write(reqBuf.Bytes())
+	var sRep [10]byte
+	if _, err := io.ReadFull(cSocks, sRep[:4]); err != nil || sRep[1] != 0x00 {
+		_ = cSocks.Close()
+		t.Fatalf("expected SOCKS5 CONNECT success, got hdr=%v err=%v", sRep[:4], err)
+	}
+	// Drain BND.ADDR+PORT
+	if sRep[3] == 0x01 {
+		_, _ = io.ReadFull(cSocks, sRep[4:10])
+	}
+	_, _ = io.WriteString(cSocks, "GET / HTTP/1.1\r\nHost: "+tURL.Host+"\r\nConnection: close\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(cSocks), nil)
+	if err != nil {
+		_ = cSocks.Close()
+		t.Fatalf("HTTP over SOCKS5 tunnel failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	_ = cSocks.Close()
+	if string(body) != "socks5-ok" {
+		t.Fatalf("unexpected HTTP over SOCKS5 response: %q", string(body))
+	}
+
+	// 4. Open an idle CONNECT tunnel and verify Forwarder.Close() forcefully tears it down promptly.
+	cTunnel, err := net.Dial("tcp", fwd.Addr())
+	if err != nil {
+		t.Fatalf("dial tunnel failed: %v", err)
+	}
+	defer cTunnel.Close()
+	tok := base64.StdEncoding.EncodeToString([]byte(sUser + ":" + sPass))
+	_, _ = io.WriteString(cTunnel, "CONNECT "+tURL.Host+" HTTP/1.1\r\nHost: "+tURL.Host+"\r\nProxy-Authorization: Basic "+tok+"\r\n\r\n")
+	br := bufio.NewReader(cTunnel)
+	cResp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil || cResp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT setup failed: %v", err)
+	}
+
+	readErrCh := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 16)
+		_, rErr := cTunnel.Read(buf)
+		readErrCh <- rErr
+	}()
+	if err := fwd.Close(); err != nil {
+		t.Fatalf("Forwarder.Close failed: %v", err)
+	}
+	select {
+	case rErr := <-readErrCh:
+		if rErr == nil {
+			t.Fatal("expected hijacked CONNECT tunnel read error after Forwarder.Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("hijacked CONNECT tunnel remained open after Forwarder.Close")
 	}
 }

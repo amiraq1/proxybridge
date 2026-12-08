@@ -1,8 +1,8 @@
 # RFC-001: ProxyBridge Architecture Baseline
 
-- **Status:** Draft (Phase M0 Baseline)
+- **Status:** Implemented Baseline (evolving from original Phase M0 spec)
 - **Target Module:** `proxybridge`
-- **Go Version:** Go 1.22+ (`CGO_ENABLED=0` pure-Go builds)
+- **Go Version:** Go 1.26.0+ (`go.mod`; `CGO_ENABLED=0` pure-Go builds; CI verified on Go `1.27.x`)
 - **CLI Framework:** `github.com/spf13/cobra`
 - **Persistence Driver:** `modernc.org/sqlite` (pure Go; `mattn/go-sqlite3` is prohibited)
 
@@ -88,7 +88,7 @@ ProxyBridge follows Ports & Adapters (Hexagonal Architecture). Dependencies poin
 
 ## 3. Core Types & Exact Go Interface Signatures
 
-> **Note:** Phase M0 defines the authoritative Go interface signatures below inside documentation. Implementation `.go` files are deferred to Phase M1+.
+> **Implementation Note:** Originally drafted in Phase M0 before implementation; `internal/*`, `pkg/*`, `cmd/proxybridge`, and `pkg/bridge` now implement these interfaces. Where an interface evolves (for example optional `EgressCIDR*` policy checks or streaming audit verification), additive contracts preserve hexagonal decoupling.
 
 ### 3.1 Supporting Contract Types (`pkg/contracts` & `pkg/provider`)
 

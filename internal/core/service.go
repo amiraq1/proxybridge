@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -70,6 +71,14 @@ func (s *Service) ProviderRequiresAuth(kind string) (bool, error) {
 
 // Status returns an allowlisted summary of local DB, vault, and pending operations.
 func (s *Service) Status(ctx context.Context, dbPath, vaultPath string) (contracts.StatusSummary, error) {
+	return s.StatusAs(ctx, "cli:local", dbPath, vaultPath)
+}
+
+// StatusAs returns an allowlisted status summary enforcing policy under actor.
+func (s *Service) StatusAs(ctx context.Context, actor, dbPath, vaultPath string) (contracts.StatusSummary, error) {
+	if err := s.requireReadPolicy(ctx, defaultActor(actor), "proxybridge status", "status.read", ""); err != nil {
+		return contracts.StatusSummary{}, err
+	}
 	now := s.now()
 	var vaultInit bool
 	var vaultUnlocked bool
@@ -184,9 +193,36 @@ func (s *Service) ListProxiesAs(ctx context.Context, actor, providerID string) (
 	return out, nil
 }
 
+// AuditAnchor returns the latest chained audit position so an operator can persist it
+// outside the database (external anchoring against truncation and full re-chaining).
+func (s *Service) AuditAnchor(ctx context.Context, actor string) (contracts.AuditAnchor, error) {
+	if err := s.requireReadPolicy(ctx, defaultActor(actor), "proxybridge audit anchor", "audit.anchor", ""); err != nil {
+		return contracts.AuditAnchor{}, err
+	}
+	rows, err := s.audit.Query(ctx, AuditFilter{})
+	if err != nil {
+		return contracts.AuditAnchor{}, pberrors.NewGeneral("failed to read audit log", err)
+	}
+	if len(rows) == 0 {
+		return contracts.AuditAnchor{Seq: 0, CheckedCount: 0}, nil
+	}
+	last := rows[len(rows)-1]
+	return contracts.AuditAnchor{
+		Seq:          last.Seq,
+		EntryHash:    last.EntryHash,
+		Timestamp:    last.Timestamp,
+		CheckedCount: int64(len(rows)),
+	}, nil
+}
+
 // VerifyAuditChain verifies the SHA-256 hash chain across all audit_log entries.
 func (s *Service) VerifyAuditChain(ctx context.Context) (contracts.AuditVerifyResult, error) {
-	if err := s.requireReadPolicy(ctx, "cli:local", "proxybridge audit verify", "audit.verify", ""); err != nil {
+	return s.VerifyAuditChainAs(ctx, "cli:local")
+}
+
+// VerifyAuditChainAs verifies the SHA-256 hash chain under explicit actor policy checks.
+func (s *Service) VerifyAuditChainAs(ctx context.Context, actor string) (contracts.AuditVerifyResult, error) {
+	if err := s.requireReadPolicy(ctx, defaultActor(actor), "proxybridge audit verify", "audit.verify", ""); err != nil {
 		return contracts.AuditVerifyResult{}, err
 	}
 	res, err := s.audit.VerifyChain(ctx)
@@ -270,6 +306,9 @@ func (s *Service) AddProvider(ctx context.Context, in AddProviderInput) (contrac
 		"kind":         kind,
 		"display_name": displayName,
 	})
+	if in.ApprovalID != "" && requiresAuth && (s.vault == nil || !s.vault.IsUnlocked()) {
+		return contracts.ProviderSummary{}, nil, pberrors.NewVaultLocked("secret vault is locked")
+	}
 	pending, err := s.enforceWriteOrDestructivePolicy(ctx, PolicyRequest{
 		Actor:       defaultActor(in.Actor),
 		Command:     "proxybridge provider add",
@@ -339,9 +378,11 @@ func (s *Service) AddProvider(ctx context.Context, in AddProviderInput) (contrac
 		return contracts.ProviderSummary{}, nil, pberrors.NewGeneral("failed to persist provider record", err)
 	}
 
-	s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge provider add", contracts.ScopeWrite, "provider.add", provID, in.ApprovalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, defaultActor(in.Actor), "proxybridge provider add", contracts.ScopeWrite, "provider.add", provID, in.ApprovalID, "success", map[string]string{
 		"kind": kind,
-	})
+	}); auditErr != nil {
+		return contracts.ProviderSummary{}, nil, auditErr
+	}
 
 	capMap := make(map[string]bool, len(caps.Supported))
 	for k, v := range caps.Supported {
@@ -431,7 +472,7 @@ func (s *Service) ProviderStatusAs(ctx context.Context, actor, providerID string
 }
 
 // CreateHostedProxy executes capability preflight -> policy/approval gate ->
-// intent->sent->confirmed journal -> reconciliation on ambiguous errors.
+// crash-recovery journal reconciliation -> intent->sent->confirmed journal -> reconciliation on ambiguous errors.
 func (s *Service) CreateHostedProxy(ctx context.Context, in CreateHostedProxyInput) (contracts.ProxySummary, *contracts.PendingApproval, error) {
 	if in.ProviderID == "" {
 		return contracts.ProxySummary{}, nil, pberrors.NewValidation("provider_id is required", nil)
@@ -439,6 +480,11 @@ func (s *Service) CreateHostedProxy(ctx context.Context, in CreateHostedProxyInp
 	if !in.Protocol.Valid() {
 		return contracts.ProxySummary{}, nil, pberrors.NewValidation("invalid protocol", nil)
 	}
+	cleanLocation, locErr := s.sanitizeLocation(in.LocationCode)
+	if locErr != nil {
+		return contracts.ProxySummary{}, nil, pberrors.NewValidation("invalid location_code format", locErr)
+	}
+	in.LocationCode = cleanLocation
 
 	provRec, err := s.repo.GetProvider(ctx, in.ProviderID)
 	if err != nil {
@@ -468,6 +514,8 @@ func (s *Service) CreateHostedProxy(ctx context.Context, in CreateHostedProxyInp
 		if gErr != nil {
 			return contracts.ProxySummary{}, nil, pberrors.NewGeneral("failed to load provider credentials from vault", gErr)
 		}
+	} else if in.ApprovalID != "" && (s.vault == nil || !s.vault.IsUnlocked()) {
+		return contracts.ProxySummary{}, nil, pberrors.NewVaultLocked("secret vault is locked")
 	}
 	auth := provider.AuthMaterial{
 		Track:  provider.TrackHostedProxy,
@@ -511,6 +559,13 @@ func (s *Service) CreateHostedProxy(ctx context.Context, in CreateHostedProxyInp
 	})
 	if err != nil {
 		return contracts.ProxySummary{}, pending, err
+	}
+
+	// Reconcile any stuck intent/sent operations for this provider before issuing a new creation.
+	if adopted, recErr := s.reconcileBeforeCreate(ctx, defaultActor(in.Actor), provRec, adapter, caps, auth, paramsHash); recErr != nil {
+		return contracts.ProxySummary{}, nil, recErr
+	} else if adopted != nil {
+		return *adopted, nil, nil
 	}
 
 	now := s.now()
@@ -560,6 +615,7 @@ func (s *Service) CreateHostedProxy(ctx context.Context, in CreateHostedProxyInp
 	})
 
 	reconciled := false
+	reconcileUncertain := false
 	if createErr != nil {
 		if errors.Is(createErr, provider.ErrUnsupported) {
 			_ = s.journal.MarkFailed(ctx, journalID, pberrors.CodeUnsupported, "unsupported operation")
@@ -575,17 +631,28 @@ func (s *Service) CreateHostedProxy(ctx context.Context, in CreateHostedProxyInp
 				remote = *found
 				reconciled = true
 				createErr = nil
+			} else if recErr != nil {
+				reconcileUncertain = true
 			}
+		} else {
+			reconcileUncertain = true
 		}
 	}
 
 	if createErr != nil {
 		errCode, safeMsg := classifyProviderError(createErr)
-		_ = s.journal.MarkFailed(ctx, journalID, errCode, safeMsg)
-		_ = s.repo.UpdateProxyStatus(ctx, proxyID, "error", "", "")
+		if reconcileUncertain {
+			// Keep journal in 'sent' state and mark proxy 'drifted' so subsequent reconciliation
+			// can adopt or abort cleanly without risking duplicate remote creation.
+			_ = s.repo.UpdateProxyStatus(ctx, proxyID, "drifted", "", "")
+		} else {
+			_ = s.journal.MarkFailed(ctx, journalID, errCode, safeMsg)
+			_ = s.repo.UpdateProxyStatus(ctx, proxyID, "error", "", "")
+		}
 		s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge proxy create", contracts.ScopeWrite, "proxy.create", proxyID, in.ApprovalID, "error", map[string]string{
 			"correlation_tag": corrTag,
 			"error_code":      errCode,
+			"uncertain":       fmt.Sprintf("%t", reconcileUncertain),
 		})
 		return contracts.ProxySummary{}, nil, pberrors.NewProviderNetwork(errCode, safeMsg, corrTag, false, createErr)
 	}
@@ -599,12 +666,16 @@ func (s *Service) CreateHostedProxy(ctx context.Context, in CreateHostedProxyInp
 
 	locCode, locErr := s.sanitizeLocation(remote.LocationCode)
 	if locErr != nil {
-		locCode = ""
+		locCode = in.LocationCode
 	}
 	cleanLabel := s.sanitizeLabel(remote.Label)
 
 	var credRef string
 	if resolved, resErr := adapter.ResolveProxyCredential(ctx, auth, extID, provider.TrackHostedProxy); resErr == nil {
+		if s.vault == nil || !s.vault.IsUnlocked() {
+			_ = s.repo.UpdateProxyStatus(ctx, proxyID, "drifted", extID, "")
+			return contracts.ProxySummary{}, nil, pberrors.NewVaultLocked("secret vault is locked")
+		}
 		credRef = fmt.Sprintf("proxy/%s/cred", proxyID)
 		credBytes, mErr := json.Marshal(resolved)
 		resolved.Zero()
@@ -614,23 +685,29 @@ func (s *Service) CreateHostedProxy(ctx context.Context, in CreateHostedProxyInp
 				credBytes[i] = 0
 			}
 			if err != nil {
+				_ = s.repo.UpdateProxyStatus(ctx, proxyID, "drifted", extID, "")
 				return contracts.ProxySummary{}, nil, pberrors.NewGeneral("failed to store proxy credential in vault", err)
 			}
 		}
 	}
 
 	if err := s.repo.UpdateProxyStatus(ctx, proxyID, "active", extID, credRef); err != nil {
+		if credRef != "" && s.vault != nil {
+			_ = s.vault.Delete(ctx, credRef)
+		}
 		return contracts.ProxySummary{}, nil, pberrors.NewGeneral("failed to update proxy status", err)
 	}
 	if err := s.journal.MarkConfirmed(ctx, journalID, extID, reconciled); err != nil {
 		return contracts.ProxySummary{}, nil, pberrors.NewGeneral("failed to confirm operation journal", err)
 	}
 
-	s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge proxy create", contracts.ScopeWrite, "proxy.create", proxyID, in.ApprovalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, defaultActor(in.Actor), "proxybridge proxy create", contracts.ScopeWrite, "proxy.create", proxyID, in.ApprovalID, "success", map[string]string{
 		"correlation_tag": corrTag,
 		"reconciled":      fmt.Sprintf("%t", reconciled),
 		"protocol":        string(in.Protocol),
-	})
+	}); auditErr != nil {
+		return contracts.ProxySummary{}, nil, auditErr
+	}
 
 	return contracts.ProxySummary{
 		ProxyID:        proxyID,
@@ -666,6 +743,24 @@ func (s *Service) DeleteHostedProxy(ctx context.Context, in DeleteHostedProxyInp
 	if px == nil {
 		return nil, pberrors.NewNotFound("proxy not found")
 	}
+	if px.Status == "deleted" && in.ApprovalID == "" {
+		return nil, pberrors.NewValidation("proxy is already deleted", nil)
+	}
+
+	provRec, err := s.repo.GetProvider(ctx, px.ProviderID)
+	if err != nil || provRec == nil {
+		return nil, pberrors.NewGeneral("failed to load proxy provider", err)
+	}
+	adapter, ok := s.providers[provRec.Kind]
+	if !ok {
+		return nil, pberrors.NewUnsupported("provider adapter not registered", provider.ErrUnsupported)
+	}
+	if !adapter.Capabilities().Has(provider.CapHostedProxyDelete) {
+		return nil, pberrors.NewUnsupported("provider does not support hosted proxy deletion", provider.ErrUnsupported)
+	}
+	if in.ApprovalID != "" && adapter.Capabilities().Has(provider.CapOperatorAuth) && (s.vault == nil || !s.vault.IsUnlocked()) {
+		return nil, pberrors.NewVaultLocked("secret vault is locked")
+	}
 
 	paramsHash := ComputeParamsHash("proxy.delete", contracts.ScopeDestructive, in.ProxyID, map[string]string{
 		"proxy_id": in.ProxyID,
@@ -684,18 +779,10 @@ func (s *Service) DeleteHostedProxy(ctx context.Context, in DeleteHostedProxyInp
 	if err != nil {
 		return pending, err
 	}
+	if px.Status == "deleted" {
+		return nil, pberrors.NewValidation("proxy is already deleted", nil)
+	}
 
-	provRec, err := s.repo.GetProvider(ctx, px.ProviderID)
-	if err != nil || provRec == nil {
-		return nil, pberrors.NewGeneral("failed to load proxy provider", err)
-	}
-	adapter, ok := s.providers[provRec.Kind]
-	if !ok {
-		return nil, pberrors.NewUnsupported("provider adapter not registered", provider.ErrUnsupported)
-	}
-	if !adapter.Capabilities().Has(provider.CapHostedProxyDelete) {
-		return nil, pberrors.NewUnsupported("provider does not support hosted proxy deletion", provider.ErrUnsupported)
-	}
 	var authSecret []byte
 	if adapter.Capabilities().Has(provider.CapOperatorAuth) {
 		if s.vault == nil || !s.vault.IsUnlocked() {
@@ -733,9 +820,11 @@ func (s *Service) DeleteHostedProxy(ctx context.Context, in DeleteHostedProxyInp
 		return nil, pberrors.NewGeneral("failed to update proxy deleted status", err)
 	}
 
-	s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge proxy delete", contracts.ScopeDestructive, "proxy.delete", px.ID, in.ApprovalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, defaultActor(in.Actor), "proxybridge proxy delete", contracts.ScopeDestructive, "proxy.delete", px.ID, in.ApprovalID, "success", map[string]string{
 		"status": "deleted",
-	})
+	}); auditErr != nil {
+		return nil, auditErr
+	}
 	return nil, nil
 }
 
@@ -767,6 +856,7 @@ func (s *Service) TestProxyAs(ctx context.Context, actor, proxyID, checkURL stri
 	if err := s.ensureProxyBrokerSupported(ctx, px); err != nil {
 		return contracts.ProxyTestResult{}, err
 	}
+	tester = s.applyProfileTesterCIDRs(ctx, tester)
 
 	report, err := tester.TestConnectivity(ctx, cred, checkURL)
 	checkedAt := report.CheckedAt
@@ -866,6 +956,7 @@ func (s *Service) RunDiagnostics(ctx context.Context, in RunDiagnosticsInput, ru
 		cfg.RunID = newRandomID("diag")
 	}
 	cfg.ProxyID = in.ProxyID
+	runner = s.applyProfileDiagCIDRs(ctx, runner)
 
 	report, err := runner.Run(ctx, credPtr, cfg)
 	if err != nil {
@@ -952,11 +1043,15 @@ func (s *Service) ExecWithProxy(ctx context.Context, in ExecInput, broker ProxyB
 	if broker == nil {
 		return int(contracts.ExitGeneralError), nil, pberrors.NewGeneral("proxy broker not configured", nil)
 	}
+	if in.ApprovalID != "" && (s.vault == nil || !s.vault.IsUnlocked()) {
+		return int(contracts.ExitGeneralError), nil, pberrors.NewVaultLocked("secret vault is locked")
+	}
 
+	argsJSON, _ := json.Marshal(in.Args)
 	paramsHash := ComputeParamsHash("proxy.exec", contracts.ScopeWrite, in.ProxyID, map[string]string{
 		"proxy_id": in.ProxyID,
 		"command":  in.CommandName,
-		"args":     strings.Join(in.Args, "\x00"),
+		"args":     string(argsJSON),
 	})
 
 	pending, err := s.enforceWriteOrDestructivePolicy(ctx, PolicyRequest{
@@ -981,19 +1076,24 @@ func (s *Service) ExecWithProxy(ctx context.Context, in ExecInput, broker ProxyB
 	if err := s.ensureProxyBrokerSupported(ctx, px); err != nil {
 		return int(pberrors.ExitCodeOf(err)), nil, err
 	}
+	broker = s.applyProfileBrokerCIDRs(ctx, broker)
 
 	childCode, runErr := broker.ExecWithProxy(ctx, cred, in.CommandName, in.Args, in.Stdout, in.Stderr)
 	if runErr != nil {
-		s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge exec", contracts.ScopeWrite, "proxy.exec", in.ProxyID, in.ApprovalID, "error", map[string]string{
+		if auditErr := s.recordAuditStrict(ctx, defaultActor(in.Actor), "proxybridge exec", contracts.ScopeWrite, "proxy.exec", in.ProxyID, in.ApprovalID, "error", map[string]string{
 			"command": in.CommandName,
-		})
+		}); auditErr != nil {
+			return int(pberrors.ExitCodeOf(auditErr)), nil, auditErr
+		}
 		return int(pberrors.ExitCodeOf(runErr)), nil, runErr
 	}
 
-	s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge exec", contracts.ScopeWrite, "proxy.exec", in.ProxyID, in.ApprovalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, defaultActor(in.Actor), "proxybridge exec", contracts.ScopeWrite, "proxy.exec", in.ProxyID, in.ApprovalID, "success", map[string]string{
 		"command":         in.CommandName,
 		"child_exit_code": fmt.Sprintf("%d", childCode),
-	})
+	}); auditErr != nil {
+		return childCode, nil, auditErr
+	}
 	return childCode, nil, nil
 }
 
@@ -1014,8 +1114,11 @@ func (s *Service) OpenBrokerSession(ctx context.Context, in OpenBrokerSessionInp
 	if mgr == nil {
 		return contracts.BrokerSessionInfo{}, nil, pberrors.NewGeneral("session broker not configured", nil)
 	}
-	if in.TTLSeconds < 0 {
-		return contracts.BrokerSessionInfo{}, nil, pberrors.NewValidation("ttl_seconds cannot be negative", nil)
+	if in.TTLSeconds < 0 || in.TTLSeconds > 1800 {
+		return contracts.BrokerSessionInfo{}, nil, pberrors.NewValidation("ttl_seconds must be between 1 and 1800", nil)
+	}
+	if in.ApprovalID != "" && (s.vault == nil || !s.vault.IsUnlocked()) {
+		return contracts.BrokerSessionInfo{}, nil, pberrors.NewVaultLocked("secret vault is locked")
 	}
 
 	px, err := s.repo.GetProxy(ctx, in.ProxyID)
@@ -1060,6 +1163,7 @@ func (s *Service) OpenBrokerSession(ctx context.Context, in OpenBrokerSessionInp
 		return contracts.BrokerSessionInfo{}, nil, err
 	}
 	defer cred.Zero()
+	s.applyProfileSessionCIDRs(ctx, mgr)
 
 	info, err := mgr.OpenSession(ctx, in.ProxyID, defaultActor(in.Actor), cred, time.Duration(ttlSec)*time.Second)
 	if err != nil {
@@ -1069,10 +1173,13 @@ func (s *Service) OpenBrokerSession(ctx context.Context, in OpenBrokerSessionInp
 		return contracts.BrokerSessionInfo{}, nil, err
 	}
 
-	s.recordAudit(ctx, defaultActor(in.Actor), "proxybridge mcp serve", contracts.ScopeWrite, "broker.session_open", in.ProxyID, in.ApprovalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, defaultActor(in.Actor), "proxybridge mcp serve", contracts.ScopeWrite, "broker.session_open", in.ProxyID, in.ApprovalID, "success", map[string]string{
 		"session_id": info.SessionID,
 		"expires_at": info.ExpiresAt.Format(contracts.TimestampLayout()),
-	})
+	}); auditErr != nil {
+		_, _ = mgr.CloseSession(info.SessionID)
+		return contracts.BrokerSessionInfo{}, nil, auditErr
+	}
 	return info, nil, nil
 }
 
@@ -1126,10 +1233,12 @@ func (s *Service) CloseBrokerSession(ctx context.Context, in CloseBrokerSessionI
 		return contracts.BrokerSessionInfo{}, nil, err
 	}
 
-	s.recordAudit(ctx, actor, "proxybridge mcp serve", contracts.ScopeWrite, "broker.session_close", in.SessionID, in.ApprovalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, actor, "proxybridge mcp serve", contracts.ScopeWrite, "broker.session_close", in.SessionID, in.ApprovalID, "success", map[string]string{
 		"proxy_id": meta.ProxyID,
 		"status":   "closed",
-	})
+	}); auditErr != nil {
+		return contracts.BrokerSessionInfo{}, nil, auditErr
+	}
 	return info, nil, nil
 }
 
@@ -1140,7 +1249,12 @@ func (s *Service) RecordAuditEvent(ctx context.Context, actor, cmd string, scope
 
 // ListApprovals returns allowlisted approval records.
 func (s *Service) ListApprovals(ctx context.Context, status string) ([]contracts.ApprovalSummary, error) {
-	if err := s.requireReadPolicy(ctx, "cli:local", "proxybridge approval list", "approval.list", status); err != nil {
+	return s.ListApprovalsAs(ctx, "cli:local", status)
+}
+
+// ListApprovalsAs returns allowlisted approval records enforcing policy under actor.
+func (s *Service) ListApprovalsAs(ctx context.Context, actor, status string) ([]contracts.ApprovalSummary, error) {
+	if err := s.requireReadPolicy(ctx, defaultActor(actor), "proxybridge approval list", "approval.list", status); err != nil {
 		return nil, err
 	}
 	records, err := s.repo.ListApprovals(ctx, status)
@@ -1193,18 +1307,18 @@ func (s *Service) decideRequest(ctx context.Context, approvalID, actor, note str
 		return contracts.ApprovalSummary{}, err
 	}
 
-	s.recordAudit(ctx, opActor, cmdName, contracts.ScopeWrite, action, approvalID, approvalID, "success", map[string]string{
+	if auditErr := s.recordAuditStrict(ctx, opActor, cmdName, contracts.ScopeWrite, action, approvalID, approvalID, "success", map[string]string{
 		"status": targetStatus,
-	})
+	}); auditErr != nil {
+		return contracts.ApprovalSummary{}, auditErr
+	}
 
-	all, err := s.repo.ListApprovals(ctx, "")
+	rec, err := s.repo.GetApproval(ctx, approvalID)
 	if err != nil {
 		return contracts.ApprovalSummary{}, pberrors.NewGeneral("failed to reload approval", err)
 	}
-	for _, r := range all {
-		if r.ApprovalID == approvalID {
-			return s.approvalToSummary(r), nil
-		}
+	if rec != nil {
+		return s.approvalToSummary(*rec), nil
 	}
 	return contracts.ApprovalSummary{ApprovalID: approvalID, Status: targetStatus}, nil
 }
@@ -1284,6 +1398,26 @@ func (s *Service) ImportResource(ctx context.Context, in ImportResourceInput) (c
 		cmdName = "proxybridge proxy import"
 	}
 
+	corrTag := newRandomID("pb")
+	imported, impErr := imp.ImportResource(ctx, provider.ImportSpec{
+		CorrelationTag: corrTag,
+		Protocol:       in.Protocol,
+		Label:          in.Label,
+		Payload:        in.Payload,
+	})
+	if impErr != nil {
+		errCode, _ := classifyProviderError(impErr)
+		s.recordAudit(ctx, defaultActor(in.Actor), cmdName, contracts.ScopeWrite, action, in.ProviderID, in.ApprovalID, "error", map[string]string{
+			"error_code": errCode,
+		})
+		return contracts.ProxySummary{}, nil, impErr
+	}
+	defer imported.Credential.Zero()
+
+	if !importProtocolSupported(caps, imported.Protocol) {
+		return contracts.ProxySummary{}, nil, pberrors.NewUnsupported("imported protocol unsupported by provider", provider.ErrUnsupported)
+	}
+
 	payloadDigest := sha256.Sum256(in.Payload)
 	paramsHash := ComputeParamsHash(action, contracts.ScopeWrite, in.ProviderID, map[string]string{
 		"provider_id":    in.ProviderID,
@@ -1291,6 +1425,9 @@ func (s *Service) ImportResource(ctx context.Context, in ImportResourceInput) (c
 		"label":          in.Label,
 		"payload_sha256": hex.EncodeToString(payloadDigest[:]),
 	})
+	if in.ApprovalID != "" && (s.vault == nil || !s.vault.IsUnlocked()) {
+		return contracts.ProxySummary{}, nil, pberrors.NewVaultLocked("secret vault is locked")
+	}
 	pending, err := s.enforceWriteOrDestructivePolicy(ctx, PolicyRequest{
 		Actor:       defaultActor(in.Actor),
 		Command:     cmdName,
@@ -1311,10 +1448,9 @@ func (s *Service) ImportResource(ctx context.Context, in ImportResourceInput) (c
 
 	now := s.now()
 	proxyID := newRandomID("px")
-	corrTag := newRandomID("pb")
 	journalID := newRandomID("jr")
 
-	initialProto := in.Protocol
+	initialProto := imported.Protocol
 	if initialProto == "" {
 		initialProto = provider.ProtocolHTTPS
 	}
@@ -1348,29 +1484,6 @@ func (s *Service) ImportResource(ctx context.Context, in ImportResourceInput) (c
 		return contracts.ProxySummary{}, nil, pberrors.NewGeneral("failed to mark journal sent", err)
 	}
 
-	imported, impErr := imp.ImportResource(ctx, provider.ImportSpec{
-		CorrelationTag: corrTag,
-		Protocol:       in.Protocol,
-		Label:          in.Label,
-		Payload:        in.Payload,
-	})
-	if impErr != nil {
-		errCode, safeMsg := classifyProviderError(impErr)
-		_ = s.journal.MarkFailed(ctx, journalID, errCode, safeMsg)
-		_ = s.repo.UpdateProxyStatus(ctx, proxyID, "error", "", "")
-		s.recordAudit(ctx, defaultActor(in.Actor), cmdName, contracts.ScopeWrite, action, proxyID, in.ApprovalID, "error", map[string]string{
-			"error_code": errCode,
-		})
-		return contracts.ProxySummary{}, nil, impErr
-	}
-	defer imported.Credential.Zero()
-
-	if !importProtocolSupported(caps, imported.Protocol) {
-		_ = s.journal.MarkFailed(ctx, journalID, pberrors.CodeUnsupported, "protocol unsupported")
-		_ = s.repo.UpdateProxyStatus(ctx, proxyID, "error", "", "")
-		return contracts.ProxySummary{}, nil, pberrors.NewUnsupported("imported protocol unsupported by provider", provider.ErrUnsupported)
-	}
-
 	metaBytes, err := json.Marshal(imported.SafeMetadata)
 	if err != nil {
 		metaBytes = []byte("{}")
@@ -1378,6 +1491,8 @@ func (s *Service) ImportResource(ctx context.Context, in ImportResourceInput) (c
 	credRef := fmt.Sprintf("proxy/%s/cred", proxyID)
 	credBytes, err := json.Marshal(imported.Credential)
 	if err != nil {
+		_ = s.journal.MarkFailed(ctx, journalID, pberrors.CodeGeneralError, "credential marshal error")
+		_ = s.repo.UpdateProxyStatus(ctx, proxyID, "error", "", "")
 		return contracts.ProxySummary{}, nil, pberrors.NewGeneral("failed to marshal credential", err)
 	}
 	err = s.vault.Set(ctx, credRef, credBytes)
@@ -1386,6 +1501,7 @@ func (s *Service) ImportResource(ctx context.Context, in ImportResourceInput) (c
 	}
 	if err != nil {
 		_ = s.journal.MarkFailed(ctx, journalID, pberrors.CodeGeneralError, "vault store error")
+		_ = s.repo.UpdateProxyStatus(ctx, proxyID, "error", "", "")
 		return contracts.ProxySummary{}, nil, pberrors.NewGeneral("failed to store imported credential in vault", err)
 	}
 
@@ -1395,6 +1511,8 @@ func (s *Service) ImportResource(ctx context.Context, in ImportResourceInput) (c
 		extID = corrTag
 	}
 	if err := s.repo.UpdateProxyImported(ctx, proxyID, "active", extID, credRef, imported.Protocol, cleanLabel, string(metaBytes)); err != nil {
+		_ = s.vault.Delete(ctx, credRef)
+		_ = s.journal.MarkFailed(ctx, journalID, pberrors.CodeGeneralError, "failed to finalize imported proxy")
 		return contracts.ProxySummary{}, nil, pberrors.NewGeneral("failed to finalize imported proxy", err)
 	}
 	if err := s.journal.MarkConfirmed(ctx, journalID, extID, false); err != nil {
@@ -1574,6 +1692,422 @@ func (s *Service) reconcileHostedProxy(ctx context.Context, adapter provider.Pro
 	return nil, nil
 }
 
+// ReconcileSummary reports the outcome of crash-recovery journal reconciliation.
+type ReconcileSummary struct {
+	Checked    int
+	Reconciled int
+	Aborted    int
+	Unresolved int
+}
+
+// ReconcilePending reconciles stuck 'intent' and 'sent' operation_journal entries against
+// upstream provider state so crashes never silently lose or duplicate remote resources.
+func (s *Service) ReconcilePending(ctx context.Context, actor, providerID string) (ReconcileSummary, error) {
+	actor = defaultActor(actor)
+	if err := s.requireReadPolicy(ctx, actor, "proxybridge reconcile", "status.read", providerID); err != nil {
+		return ReconcileSummary{}, err
+	}
+	entries, err := s.journal.ListPendingReconciliation(ctx, providerID)
+	if err != nil {
+		return ReconcileSummary{}, pberrors.NewGeneral("failed to list pending journal entries", err)
+	}
+	var sum ReconcileSummary
+	if len(entries) == 0 {
+		return sum, nil
+	}
+
+	var firstErr error
+	byProvider := make(map[string][]JournalEntry)
+	for _, e := range entries {
+		byProvider[e.ProviderID] = append(byProvider[e.ProviderID], e)
+	}
+	for provID, group := range byProvider {
+		provRec, err := s.repo.GetProvider(ctx, provID)
+		if err != nil || provRec == nil {
+			sum.Unresolved += len(group)
+			if firstErr == nil {
+				firstErr = pberrors.NewGeneral("failed to load provider for reconciliation", err)
+			}
+			continue
+		}
+		adapter, ok := s.providers[provRec.Kind]
+		if !ok {
+			sum.Unresolved += len(group)
+			if firstErr == nil {
+				firstErr = pberrors.NewUnsupported("provider adapter not registered", provider.ErrUnsupported)
+			}
+			continue
+		}
+		caps := adapter.Capabilities()
+		var authSecret []byte
+		if caps.Has(provider.CapOperatorAuth) {
+			if s.vault == nil || !s.vault.IsUnlocked() {
+				sum.Unresolved += len(group)
+				if firstErr == nil {
+					firstErr = pberrors.NewVaultLocked("secret vault is locked")
+				}
+				continue
+			}
+			authSecret, err = s.vault.Get(ctx, provRec.AuthRef)
+			if err != nil {
+				sum.Unresolved += len(group)
+				if firstErr == nil {
+					firstErr = pberrors.NewGeneral("failed to load provider credentials from vault", err)
+				}
+				continue
+			}
+		}
+		auth := provider.AuthMaterial{
+			Track:  provider.TrackHostedProxy,
+			Secret: authSecret,
+		}
+		partSum, _, recErr := s.reconcileProviderEntries(ctx, actor, provRec, adapter, caps, auth, group, "")
+		auth.Zero()
+		sum.Checked += partSum.Checked
+		sum.Reconciled += partSum.Reconciled
+		sum.Aborted += partSum.Aborted
+		sum.Unresolved += partSum.Unresolved
+		if recErr != nil && firstErr == nil {
+			firstErr = recErr
+		}
+	}
+	return sum, firstErr
+}
+
+func (s *Service) reconcileBeforeCreate(
+	ctx context.Context,
+	actor string,
+	provRec *ProviderRecord,
+	adapter provider.Provider,
+	caps provider.CapabilitySet,
+	auth provider.AuthMaterial,
+	targetParamsHash string,
+) (*contracts.ProxySummary, error) {
+	entries, err := s.journal.ListPendingReconciliation(ctx, provRec.ID)
+	if err != nil {
+		return nil, pberrors.NewGeneral("failed to check pending operation journal", err)
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	_, adopted, recErr := s.reconcileProviderEntries(ctx, actor, provRec, adapter, caps, auth, entries, targetParamsHash)
+	if recErr != nil {
+		return nil, recErr
+	}
+	return adopted, nil
+}
+
+func (s *Service) reconcileProviderEntries(
+	ctx context.Context,
+	actor string,
+	provRec *ProviderRecord,
+	adapter provider.Provider,
+	caps provider.CapabilitySet,
+	auth provider.AuthMaterial,
+	entries []JournalEntry,
+	targetParamsHash string,
+) (ReconcileSummary, *contracts.ProxySummary, error) {
+	var sum ReconcileSummary
+	var adoptedMatching *contracts.ProxySummary
+
+	localProxies, err := s.repo.ListProxies(ctx, provRec.ID)
+	if err != nil {
+		return sum, nil, pberrors.NewGeneral("failed to list provider proxies during reconciliation", err)
+	}
+	byTag := make(map[string]ProxyRecord, len(localProxies))
+	for _, px := range localProxies {
+		byTag[px.CorrelationTag] = px
+	}
+
+	var remoteList []provider.RemoteHostedProxy
+	remoteFetched := false
+	var remoteErr error
+
+	fetchRemote := func() ([]provider.RemoteHostedProxy, error) {
+		if remoteFetched {
+			return remoteList, remoteErr
+		}
+		remoteFetched = true
+		if !caps.Has(provider.CapCorrelationTagMatch) || !caps.Has(provider.CapHostedProxyList) {
+			remoteErr = pberrors.NewUnsupported("provider lacks correlation_tag reconciliation support", provider.ErrUnsupported)
+			return nil, remoteErr
+		}
+		remoteList, remoteErr = adapter.ListHostedProxies(ctx, auth)
+		return remoteList, remoteErr
+	}
+
+	for _, entry := range entries {
+		sum.Checked++
+		px, hasPX := byTag[entry.CorrelationTag]
+
+		// Crash happened after local proxy became active, before MarkConfirmed ran.
+		if hasPX && px.Status == "active" && px.ExternalID != "" {
+			if err := s.journal.MarkConfirmed(ctx, entry.ID, px.ExternalID, true); err == nil {
+				sum.Reconciled++
+				s.recordAudit(ctx, actor, "proxybridge reconcile", contracts.ScopeWrite, "journal.reconcile", px.ID, "", "success", map[string]string{
+					"correlation_tag": entry.CorrelationTag,
+					"external_id":     px.ExternalID,
+				})
+				if targetParamsHash != "" && entry.ParamsHash == targetParamsHash && adoptedMatching == nil {
+					adoptedMatching = proxyRecordToSummary(px, s.sanitizeLabel(px.Label))
+				}
+			}
+			continue
+		}
+
+		if entry.State == JournalIntent {
+			// Crash occurred before MarkSent. Check remote only if supported; otherwise safe to abort unsent intent.
+			var found *provider.RemoteHostedProxy
+			if caps.Has(provider.CapCorrelationTagMatch) && caps.Has(provider.CapHostedProxyList) {
+				list, fErr := fetchRemote()
+				if fErr == nil {
+					for i := range list {
+						if list[i].CorrelationTag == entry.CorrelationTag {
+							found = &list[i]
+							break
+						}
+					}
+				}
+			}
+			if found == nil {
+				_ = s.journal.MarkAborted(ctx, entry.ID, "aborted incomplete intent during crash recovery")
+				if hasPX && (px.Status == "provisioning" || px.Status == "drifted") {
+					_ = s.repo.UpdateProxyStatus(ctx, px.ID, "error", "", "")
+				}
+				sum.Aborted++
+				continue
+			}
+			if adopted := s.adoptReconciledRemote(ctx, actor, provRec, adapter, auth, entry, px, hasPX, *found); adopted != nil {
+				sum.Reconciled++
+				if targetParamsHash != "" && entry.ParamsHash == targetParamsHash && adoptedMatching == nil {
+					adoptedMatching = adopted
+				}
+			} else {
+				sum.Unresolved++
+			}
+			continue
+		}
+
+		// JournalSent: request may have completed upstream.
+		list, fErr := fetchRemote()
+		if fErr != nil {
+			if hasPX && px.Status == "provisioning" {
+				_ = s.repo.UpdateProxyStatus(ctx, px.ID, "drifted", "", "")
+			}
+			sum.Unresolved++
+			errCode, safeMsg := classifyProviderError(fErr)
+			return sum, nil, pberrors.NewProviderNetwork(errCode, safeMsg, entry.CorrelationTag, true, fErr)
+		}
+
+		var found *provider.RemoteHostedProxy
+		for i := range list {
+			if list[i].CorrelationTag == entry.CorrelationTag {
+				found = &list[i]
+				break
+			}
+		}
+		if found == nil {
+			_ = s.journal.MarkAborted(ctx, entry.ID, "confirmed absent upstream during crash recovery")
+			if hasPX && (px.Status == "provisioning" || px.Status == "drifted") {
+				_ = s.repo.UpdateProxyStatus(ctx, px.ID, "error", "", "")
+			}
+			sum.Aborted++
+			continue
+		}
+
+		adopted := s.adoptReconciledRemote(ctx, actor, provRec, adapter, auth, entry, px, hasPX, *found)
+		if adopted == nil {
+			sum.Unresolved++
+			return sum, nil, pberrors.NewGeneral("failed to adopt reconciled proxy", nil)
+		}
+		sum.Reconciled++
+		if targetParamsHash != "" && entry.ParamsHash == targetParamsHash && adoptedMatching == nil {
+			adoptedMatching = adopted
+		}
+	}
+
+	return sum, adoptedMatching, nil
+}
+
+func (s *Service) adoptReconciledRemote(
+	ctx context.Context,
+	actor string,
+	provRec *ProviderRecord,
+	adapter provider.Provider,
+	auth provider.AuthMaterial,
+	entry JournalEntry,
+	px ProxyRecord,
+	hasPX bool,
+	found provider.RemoteHostedProxy,
+) *contracts.ProxySummary {
+	extID, err := s.sanitizeExtID(found.ExternalID)
+	if err != nil {
+		return nil
+	}
+	now := s.now()
+	proxyID := px.ID
+	if !hasPX {
+		proxyID = newRandomID("px")
+		proto := found.Protocol
+		if !proto.Valid() {
+			proto = provider.ProtocolHTTPS
+		}
+		loc, _ := s.sanitizeLocation(found.LocationCode)
+		px = ProxyRecord{
+			ID:             proxyID,
+			ProviderID:     provRec.ID,
+			Track:          provider.TrackHostedProxy,
+			CorrelationTag: entry.CorrelationTag,
+			Protocol:       proto,
+			LocationCode:   loc,
+			Label:          s.sanitizeLabel(found.Label),
+			Status:         "provisioning",
+			MetadataJSON:   "{}",
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+		if err := s.repo.SaveProxy(ctx, px); err != nil {
+			return nil
+		}
+	}
+
+	var credRef string
+	if resolved, resErr := adapter.ResolveProxyCredential(ctx, auth, extID, provider.TrackHostedProxy); resErr == nil {
+		if s.vault == nil || !s.vault.IsUnlocked() {
+			return nil
+		}
+		credRef = fmt.Sprintf("proxy/%s/cred", proxyID)
+		credBytes, mErr := json.Marshal(resolved)
+		resolved.Zero()
+		if mErr == nil {
+			setErr := s.vault.Set(ctx, credRef, credBytes)
+			for i := range credBytes {
+				credBytes[i] = 0
+			}
+			if setErr != nil {
+				return nil
+			}
+		}
+	}
+
+	if err := s.repo.UpdateProxyStatus(ctx, proxyID, "active", extID, credRef); err != nil {
+		if credRef != "" && s.vault != nil {
+			_ = s.vault.Delete(ctx, credRef)
+		}
+		return nil
+	}
+	if err := s.journal.MarkConfirmed(ctx, entry.ID, extID, true); err != nil {
+		return nil
+	}
+
+	s.recordAudit(ctx, actor, "proxybridge reconcile", contracts.ScopeWrite, "journal.reconcile", proxyID, "", "success", map[string]string{
+		"correlation_tag": entry.CorrelationTag,
+		"external_id":     extID,
+	})
+
+	px.ExternalID = extID
+	px.Status = "active"
+	px.UpdatedAt = now
+	return proxyRecordToSummary(px, s.sanitizeLabel(px.Label))
+}
+
+func proxyRecordToSummary(px ProxyRecord, cleanLabel string) *contracts.ProxySummary {
+	return &contracts.ProxySummary{
+		ProxyID:        px.ID,
+		ProviderID:     px.ProviderID,
+		Track:          string(px.Track),
+		ExternalID:     px.ExternalID,
+		CorrelationTag: px.CorrelationTag,
+		Protocol:       string(px.Protocol),
+		LocationCode:   px.LocationCode,
+		Label:          cleanLabel,
+		Status:         px.Status,
+		CreatedAt:      px.CreatedAt,
+		UpdatedAt:      px.UpdatedAt,
+	}
+}
+
+// RotateVaultKey enforces ScopeDestructive policy and rotates the local encrypted vault master key.
+func (s *Service) RotateVaultKey(ctx context.Context, actor, approvalID string, interactive bool, oldPass, newPass []byte) (*contracts.PendingApproval, error) {
+	if s.vault == nil {
+		return nil, pberrors.NewGeneral("secret vault not configured", nil)
+	}
+	if len(oldPass) == 0 || len(newPass) == 0 {
+		return nil, pberrors.NewValidation("old and new passphrases are required", nil)
+	}
+	opActor := defaultActor(actor)
+	paramsHash := ComputeParamsHash("vault.rotate", contracts.ScopeDestructive, "vault", map[string]string{
+		"operation": "rotate_master_key",
+	})
+	pending, err := s.enforceWriteOrDestructivePolicy(ctx, PolicyRequest{
+		Actor:       opActor,
+		Command:     "proxybridge vault rotate",
+		Action:      "vault.rotate",
+		Scope:       contracts.ScopeDestructive,
+		TargetID:    "vault",
+		ParamsHash:  paramsHash,
+		ApprovalID:  approvalID,
+		Interactive: interactive,
+	})
+	if err != nil {
+		return pending, err
+	}
+	if err := s.vault.RotateMasterKey(ctx, oldPass, newPass); err != nil {
+		s.recordAudit(ctx, opActor, "proxybridge vault rotate", contracts.ScopeDestructive, "vault.rotate", "vault", approvalID, "error", map[string]string{
+			"reason": "vault rotation failed",
+		})
+		return nil, pberrors.NewVaultLocked("vault key rotation failed (invalid old passphrase or corrupted vault)")
+	}
+	s.recordAudit(ctx, opActor, "proxybridge vault rotate", contracts.ScopeDestructive, "vault.rotate", "vault", approvalID, "success", map[string]string{
+		"status": "rotated",
+	})
+	return nil, nil
+}
+
+func (s *Service) activeProfileAllowedCIDRs(ctx context.Context) []string {
+	if s.repo == nil {
+		return nil
+	}
+	prof, err := s.repo.GetActiveProfile(ctx)
+	if err != nil || prof == nil || len(prof.AllowedEgressCIDRs) == 0 {
+		return nil
+	}
+	return prof.AllowedEgressCIDRs
+}
+
+func (s *Service) applyProfileTesterCIDRs(ctx context.Context, tester ProxyTester) ProxyTester {
+	if cfg, ok := tester.(EgressCIDRProxyTester); ok {
+		if cidrs := s.activeProfileAllowedCIDRs(ctx); len(cidrs) > 0 {
+			return cfg.WithTesterAllowedCIDRs(cidrs)
+		}
+	}
+	return tester
+}
+
+func (s *Service) applyProfileBrokerCIDRs(ctx context.Context, broker ProxyBroker) ProxyBroker {
+	if cfg, ok := broker.(EgressCIDRProxyBroker); ok {
+		if cidrs := s.activeProfileAllowedCIDRs(ctx); len(cidrs) > 0 {
+			return cfg.WithBrokerAllowedCIDRs(cidrs)
+		}
+	}
+	return broker
+}
+
+func (s *Service) applyProfileDiagCIDRs(ctx context.Context, runner DiagnosticsRunner) DiagnosticsRunner {
+	if cfg, ok := runner.(EgressCIDRDiagnosticsRunner); ok {
+		if cidrs := s.activeProfileAllowedCIDRs(ctx); len(cidrs) > 0 {
+			return cfg.WithRunnerAllowedCIDRs(cidrs)
+		}
+	}
+	return runner
+}
+
+func (s *Service) applyProfileSessionCIDRs(ctx context.Context, mgr SessionBroker) {
+	if cfg, ok := mgr.(EgressCIDRSessionBroker); ok {
+		cfg.SetAllowedCIDRStrings(s.activeProfileAllowedCIDRs(ctx))
+	}
+}
+
 func (s *Service) requireReadPolicy(ctx context.Context, actor, cmd, action, targetID string) error {
 	if s.policy == nil {
 		return pberrors.NewPolicyDenied("policy engine not configured")
@@ -1625,12 +2159,16 @@ func (s *Service) enforceWriteOrDestructivePolicy(ctx context.Context, req Polic
 			ParamsHash: dec.ParamsHash,
 			ExpiresAt:  exp,
 		}
-		s.recordAudit(ctx, req.Actor, req.Command, req.Scope, req.Action, req.TargetID, dec.ApprovalID, "pending_approval", map[string]string{
+		if auditErr := s.recordAuditStrict(ctx, req.Actor, req.Command, req.Scope, req.Action, req.TargetID, dec.ApprovalID, "pending_approval", map[string]string{
 			"params_hash": dec.ParamsHash,
-		})
+		}); auditErr != nil {
+			return nil, auditErr
+		}
 		return pending, pberrors.NewApprovalRequired("out-of-band approval required; approve and re-run with --approval-id")
 	default:
-		s.recordAudit(ctx, req.Actor, req.Command, req.Scope, req.Action, req.TargetID, req.ApprovalID, "denied", map[string]string{"reason": dec.Reason})
+		if auditErr := s.recordAuditStrict(ctx, req.Actor, req.Command, req.Scope, req.Action, req.TargetID, req.ApprovalID, "denied", map[string]string{"reason": dec.Reason}); auditErr != nil {
+			return nil, auditErr
+		}
 		if req.ApprovalID != "" {
 			return nil, pberrors.NewApprovalInvalid(dec.Reason)
 		}
@@ -1638,9 +2176,20 @@ func (s *Service) enforceWriteOrDestructivePolicy(ctx context.Context, req Polic
 	}
 }
 
+// recordAudit writes a best-effort audit event (read-scope telemetry).
 func (s *Service) recordAudit(ctx context.Context, actor, cmd string, scope contracts.Scope, action, targetID, approvalID, outcome string, details map[string]string) {
+	_ = s.appendAudit(ctx, actor, cmd, scope, action, targetID, approvalID, outcome, details)
+}
+
+// recordAuditStrict writes the audit record for a privileged operation and returns the
+// persistence error so the caller can fail closed instead of silently losing the trail.
+func (s *Service) recordAuditStrict(ctx context.Context, actor, cmd string, scope contracts.Scope, action, targetID, approvalID, outcome string, details map[string]string) error {
+	return s.appendAudit(ctx, actor, cmd, scope, action, targetID, approvalID, outcome, details)
+}
+
+func (s *Service) appendAudit(ctx context.Context, actor, cmd string, scope contracts.Scope, action, targetID, approvalID, outcome string, details map[string]string) error {
 	if s.audit == nil {
-		return
+		return nil
 	}
 	safeDetails := make(map[string]string, len(details))
 	for k, v := range details {
@@ -1650,7 +2199,11 @@ func (s *Service) recordAudit(ctx context.Context, actor, cmd string, scope cont
 	if err != nil {
 		encoded = []byte("{}")
 	}
-	_, _ = s.audit.Append(ctx, AuditEvent{
+	// Detach from request cancellation so a cancelled command still records its trail,
+	// then surface persistence failures to the caller (fail closed on privileged ops).
+	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := s.audit.Append(auditCtx, AuditEvent{
 		EventID:     newRandomID("evt"),
 		Timestamp:   s.now(),
 		Actor:       actor,
@@ -1661,7 +2214,10 @@ func (s *Service) recordAudit(ctx context.Context, actor, cmd string, scope cont
 		ApprovalID:  approvalID,
 		Outcome:     outcome,
 		DetailsJSON: string(encoded),
-	})
+	}); err != nil {
+		return pberrors.NewGeneral("failed to write audit log entry", err)
+	}
+	return nil
 }
 
 func (s *Service) sanitizeLabel(raw string) string {
@@ -1706,7 +2262,7 @@ func classifyProviderError(err error) (string, string) {
 	return pberrors.CodeProviderNetwork, "provider operation failed"
 }
 
-// ComputeParamsHash computes a deterministic SHA-256 hex digest binding action + target + parameters.
+// ComputeParamsHash computes a deterministic length-prefixed SHA-256 hex digest binding action + target + parameters.
 func ComputeParamsHash(action string, scope contracts.Scope, targetRef string, params map[string]string) string {
 	keys := make([]string, 0, len(params))
 	for k := range params {
@@ -1714,21 +2270,27 @@ func ComputeParamsHash(action string, scope contracts.Scope, targetRef string, p
 	}
 	sort.Strings(keys)
 
-	var b strings.Builder
-	b.WriteString("action=")
-	b.WriteString(action)
-	b.WriteString("\nscope=")
-	b.WriteString(string(scope))
-	b.WriteString("\ntarget=")
-	b.WriteString(targetRef)
+	h := sha256.New()
+	writeLP(h, "proxybridge-params-v2")
+	writeLP(h, action)
+	writeLP(h, string(scope))
+	writeLP(h, targetRef)
+
+	var countBuf [4]byte
+	binary.BigEndian.PutUint32(countBuf[:], uint32(len(keys)))
+	_, _ = h.Write(countBuf[:])
 	for _, k := range keys {
-		b.WriteByte('\n')
-		b.WriteString(k)
-		b.WriteByte('=')
-		b.WriteString(params[k])
+		writeLP(h, k)
+		writeLP(h, params[k])
 	}
-	sum := sha256.Sum256([]byte(b.String()))
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func writeLP(w io.Writer, s string) {
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(s)))
+	_, _ = w.Write(lenBuf[:])
+	_, _ = io.WriteString(w, s)
 }
 
 func protocolSupported(caps provider.CapabilitySet, proto provider.Protocol) bool {

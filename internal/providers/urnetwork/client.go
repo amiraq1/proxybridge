@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -64,14 +65,26 @@ func WithRetryConfig(maxRetries int, baseBackoff, maxBackoff time.Duration) Opti
 	}
 }
 
+// WithRateLimit configures conservative per-track token-bucket rate limits.
+func WithRateLimit(rps float64, burst int) Option {
+	return func(c *Client) {
+		if rps > 0 && burst > 0 {
+			c.opLimiter = newTokenBucket(rps, burst)
+			c.hostedLimiter = newTokenBucket(rps, burst)
+		}
+	}
+}
+
 // Client implements provider.Provider and provider.DynamicCapable for URnetwork
 // while enforcing strict isolation between Operator API, Hosted Proxy, and SDK tracks.
 type Client struct {
-	baseURL     string
-	httpClient  *http.Client
-	maxRetries  int
-	baseBackoff time.Duration
-	maxBackoff  time.Duration
+	baseURL       string
+	httpClient    *http.Client
+	maxRetries    int
+	baseBackoff   time.Duration
+	maxBackoff    time.Duration
+	opLimiter     *tokenBucket
+	hostedLimiter *tokenBucket
 
 	mu          sync.RWMutex
 	planKnown   bool
@@ -82,16 +95,28 @@ type Client struct {
 
 // NewClient constructs a URnetwork provider adapter.
 func NewClient(opts ...Option) *Client {
+	tr := &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     30 * time.Second,
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+	}
 	c := &Client{
 		baseURL: DefaultBaseURL,
 		httpClient: &http.Client{
-			Timeout: defaultHTTPTimeout,
+			Timeout:   defaultHTTPTimeout,
+			Transport: tr,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
-		maxRetries:  3,
-		baseBackoff: 150 * time.Millisecond,
-		maxBackoff:  5 * time.Second,
-		caps:        buildCapabilities(PlanInfo{Pro: false, ProFeaturesEnforced: true}),
-		resolvedMap: make(map[string]provider.ResolvedCredential),
+		maxRetries:    3,
+		baseBackoff:   150 * time.Millisecond,
+		maxBackoff:    5 * time.Second,
+		opLimiter:     newTokenBucket(20, 20),
+		hostedLimiter: newTokenBucket(20, 20),
+		caps:          buildCapabilities(PlanInfo{Pro: false, ProFeaturesEnforced: true}),
+		resolvedMap:   make(map[string]provider.ResolvedCredential),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -122,7 +147,7 @@ func (c *Client) ResolveCapabilities(ctx context.Context, auth provider.AuthMate
 		return provider.CapabilitySet{}, pberrors.NewValidation("urnetwork token is empty", nil)
 	}
 
-	resp, err := c.fetchProxies(ctx, auth.Secret)
+	resp, err := c.fetchProxies(ctx, auth.Track, auth.Secret)
 	if err != nil {
 		return provider.CapabilitySet{}, err
 	}
@@ -148,19 +173,22 @@ func (c *Client) ValidateCredentials(ctx context.Context, auth provider.AuthMate
 	if auth.Track == provider.TrackSDK {
 		return provider.AccountStatus{}, fmt.Errorf("%w: urnetwork SDK track unsupported in v0.1", provider.ErrUnsupported)
 	}
+	if !auth.Track.Valid() {
+		return provider.AccountStatus{}, pberrors.NewValidation("invalid provider auth track", nil)
+	}
 	if len(auth.Secret) == 0 {
 		return provider.AccountStatus{}, pberrors.NewValidation("urnetwork token is empty", nil)
 	}
 
-	proxiesResp, err := c.fetchProxies(ctx, auth.Secret)
+	proxiesResp, err := c.fetchProxies(ctx, auth.Track, auth.Secret)
 	if err != nil {
 		return provider.AccountStatus{}, err
 	}
-	clientsResp, err := c.fetchClients(ctx, auth.Secret)
+	clientsResp, err := c.fetchClients(ctx, auth.Track, auth.Secret)
 	if err != nil {
 		return provider.AccountStatus{}, err
 	}
-	keysResp, err := c.fetchAPIKeys(ctx, auth.Secret)
+	keysResp, err := c.fetchAPIKeys(ctx, auth.Track, auth.Secret)
 	if err != nil {
 		return provider.AccountStatus{}, err
 	}
@@ -220,7 +248,7 @@ func (c *Client) ListClients(ctx context.Context, auth provider.AuthMaterial) ([
 	if auth.Track != provider.TrackOperatorAPI {
 		return nil, fmt.Errorf("%w: ListClients requires operator_api track", provider.ErrUnsupported)
 	}
-	resp, err := c.fetchClients(ctx, auth.Secret)
+	resp, err := c.fetchClients(ctx, auth.Track, auth.Secret)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +276,7 @@ func (c *Client) DeleteClient(ctx context.Context, auth provider.AuthMaterial, e
 	if auth.Track != provider.TrackOperatorAPI {
 		return fmt.Errorf("%w: DeleteClient requires operator_api track", provider.ErrUnsupported)
 	}
-	return c.removeClientAndVerify(ctx, auth.Secret, externalID)
+	return c.removeClientAndVerify(ctx, auth.Track, auth.Secret, externalID)
 }
 
 // --- Track 2: Hosted Proxy ---
@@ -258,11 +286,11 @@ func (c *Client) ListHostedProxies(ctx context.Context, auth provider.AuthMateri
 		return nil, fmt.Errorf("%w: ListHostedProxies requires hosted_proxy track", provider.ErrUnsupported)
 	}
 
-	proxiesResp, err := c.fetchProxies(ctx, auth.Secret)
+	proxiesResp, err := c.fetchProxies(ctx, auth.Track, auth.Secret)
 	if err != nil {
 		return nil, err
 	}
-	clientsResp, err := c.fetchClients(ctx, auth.Secret)
+	clientsResp, err := c.fetchClients(ctx, auth.Track, auth.Secret)
 	if err != nil {
 		return nil, err
 	}
@@ -314,8 +342,9 @@ func (c *Client) ListHostedProxies(ctx context.Context, auth provider.AuthMateri
 		corrTag := extractCorrelationTag(cl)
 		label := firstNonEmpty(policy.SanitizeProviderText(cl.Description), policy.SanitizeProviderText(cl.DeviceName))
 
+		proto := inferHostedProxyProtocol(cl.ProxyConfigResult)
 		if cl.ProxyConfigResult != nil {
-			if cred, parseErr := parseProxyConfigResult(cl.ProxyConfigResult, provider.ProtocolHTTPS); parseErr == nil {
+			if cred, parseErr := parseProxyConfigResult(cl.ProxyConfigResult, proto); parseErr == nil {
 				c.mu.Lock()
 				c.resolvedMap[cleanID] = cred
 				c.mu.Unlock()
@@ -325,7 +354,7 @@ func (c *Client) ListHostedProxies(ctx context.Context, auth provider.AuthMateri
 		out = append(out, provider.RemoteHostedProxy{
 			ExternalID:     cleanID,
 			CorrelationTag: corrTag,
-			Protocol:       provider.ProtocolHTTPS,
+			Protocol:       proto,
 			LocationCode:   "",
 			Label:          label,
 			Status:         "active",
@@ -385,7 +414,7 @@ func (c *Client) CreateHostedProxy(ctx context.Context, auth provider.AuthMateri
 	}
 
 	// CRITICAL INVARIANT: Never auto-retry POST /network/auth-client.
-	raw, err := c.doPOSTNoRetry(ctx, auth.Secret, "/network/auth-client", reqBody)
+	raw, err := c.doPOSTNoRetry(ctx, auth.Track, auth.Secret, "/network/auth-client", reqBody)
 	if err != nil {
 		return provider.RemoteHostedProxy{}, err
 	}
@@ -394,10 +423,10 @@ func (c *Client) CreateHostedProxy(ctx context.Context, auth provider.AuthMateri
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return provider.RemoteHostedProxy{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "invalid urnetwork auth-client response payload", spec.CorrelationTag, false, err)
 	}
-	if resp.Error != nil && strings.TrimSpace(resp.Error.Message) != "" {
+	if hasAPIError(resp.Error) {
 		return provider.RemoteHostedProxy{}, pberrors.NewProviderNetwork(
 			pberrors.CodeProviderAppError,
-			"urnetwork returned error: "+policy.SanitizeProviderText(resp.Error.Message),
+			"urnetwork returned error: "+formatAPIError(resp.Error),
 			spec.CorrelationTag,
 			false,
 			nil,
@@ -436,7 +465,7 @@ func (c *Client) DeleteHostedProxy(ctx context.Context, auth provider.AuthMateri
 	if auth.Track != provider.TrackHostedProxy {
 		return fmt.Errorf("%w: DeleteHostedProxy requires hosted_proxy track", provider.ErrUnsupported)
 	}
-	if err := c.removeClientAndVerify(ctx, auth.Secret, externalID); err != nil {
+	if err := c.removeClientAndVerify(ctx, auth.Track, auth.Secret, externalID); err != nil {
 		return err
 	}
 	c.mu.Lock()
@@ -480,8 +509,141 @@ func (c *Client) DialSDK(_ context.Context, _ provider.AuthMaterial, _ string, _
 
 // --- Internal HTTP Helpers ---
 
-func (c *Client) fetchClients(ctx context.Context, token []byte) (ClientsResponse, error) {
-	raw, err := c.doGETWithRetry(ctx, token, "/network/clients")
+func (c *Client) limiterForTrack(track provider.Track) *tokenBucket {
+	switch track {
+	case provider.TrackOperatorAPI:
+		return c.opLimiter
+	case provider.TrackHostedProxy:
+		return c.hostedLimiter
+	default:
+		return nil
+	}
+}
+
+func (c *Client) waitTrackLimit(ctx context.Context, track provider.Track) error {
+	return c.limiterForTrack(track).wait(ctx)
+}
+
+type tokenBucket struct {
+	mu     sync.Mutex
+	rps    float64
+	burst  float64
+	tokens float64
+	last   time.Time
+}
+
+func newTokenBucket(rps float64, burst int) *tokenBucket {
+	if rps <= 0 || burst <= 0 {
+		return nil
+	}
+	return &tokenBucket{
+		rps:    rps,
+		burst:  float64(burst),
+		tokens: float64(burst),
+		last:   time.Now(),
+	}
+}
+
+func (tb *tokenBucket) wait(ctx context.Context) error {
+	if tb == nil || tb.rps <= 0 || tb.burst <= 0 {
+		return ctx.Err()
+	}
+	tb.mu.Lock()
+	now := time.Now()
+	if tb.last.IsZero() {
+		tb.last = now
+	}
+	if elapsed := now.Sub(tb.last).Seconds(); elapsed > 0 {
+		tb.tokens += elapsed * tb.rps
+		if tb.tokens > tb.burst {
+			tb.tokens = tb.burst
+		}
+		tb.last = now
+	}
+	tb.tokens -= 1.0
+	var waitDur time.Duration
+	if tb.tokens < 0 {
+		waitDur = time.Duration((-tb.tokens / tb.rps) * float64(time.Second))
+	}
+	tb.mu.Unlock()
+
+	if waitDur > 0 {
+		return sleepWithContext(ctx, waitDur)
+	}
+	return ctx.Err()
+}
+
+func hasAPIError(errObj *APIError) bool {
+	if errObj == nil {
+		return false
+	}
+	return strings.TrimSpace(errObj.Message) != "" || strings.TrimSpace(errObj.Code) != ""
+}
+
+func formatAPIError(errObj *APIError) string {
+	if errObj == nil {
+		return ""
+	}
+	msg := policy.SanitizeProviderText(strings.TrimSpace(errObj.Message))
+	code := policy.SanitizeProviderText(strings.TrimSpace(errObj.Code))
+	switch {
+	case code != "" && msg != "":
+		return code + ": " + msg
+	case msg != "":
+		return msg
+	case code != "":
+		return code
+	default:
+		return ""
+	}
+}
+
+func inferHostedProxyProtocol(res *ProxyConfigResult) provider.Protocol {
+	if res == nil {
+		return provider.ProtocolHTTPS
+	}
+	if strings.TrimSpace(res.HTTPSProxyURL) == "" && strings.TrimSpace(res.HTTPProxyURL) == "" {
+		if strings.TrimSpace(res.SOCKS5URL) != "" || strings.TrimSpace(res.SOCKSProxyURL) != "" {
+			return provider.ProtocolSOCKS5
+		}
+		if raw := strings.TrimSpace(res.ProxyURL); raw != "" {
+			if u, err := url.Parse(raw); err == nil {
+				switch strings.ToLower(u.Scheme) {
+				case "socks", "socks5", "socks5h":
+					return provider.ProtocolSOCKS5
+				}
+			}
+		}
+	}
+	return provider.ProtocolHTTPS
+}
+
+// DecodeProxiesResponse decodes and checks application-level errors in /network/proxies payloads.
+func DecodeProxiesResponse(raw []byte) (ProxiesResponse, error) {
+	var resp ProxiesResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return ProxiesResponse{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "invalid /network/proxies JSON payload", "", false, err)
+	}
+	if hasAPIError(resp.Error) {
+		return ProxiesResponse{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "urnetwork error: "+formatAPIError(resp.Error), "", false, nil)
+	}
+	return resp, nil
+}
+
+// DecodeAuthClientResponse decodes and checks application-level errors in /network/auth-client payloads.
+func DecodeAuthClientResponse(raw []byte) (AuthClientResponse, error) {
+	var resp AuthClientResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return AuthClientResponse{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "invalid urnetwork auth-client response payload", "", false, err)
+	}
+	if hasAPIError(resp.Error) {
+		return AuthClientResponse{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "urnetwork returned error: "+formatAPIError(resp.Error), "", false, nil)
+	}
+	return resp, nil
+}
+
+func (c *Client) fetchClients(ctx context.Context, track provider.Track, token []byte) (ClientsResponse, error) {
+	raw, err := c.doGETWithRetry(ctx, track, token, "/network/clients")
 	if err != nil {
 		return ClientsResponse{}, err
 	}
@@ -489,29 +651,22 @@ func (c *Client) fetchClients(ctx context.Context, token []byte) (ClientsRespons
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return ClientsResponse{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "invalid /network/clients JSON payload", "", false, err)
 	}
-	if resp.Error != nil && strings.TrimSpace(resp.Error.Message) != "" {
-		return ClientsResponse{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "urnetwork error: "+policy.SanitizeProviderText(resp.Error.Message), "", false, nil)
+	if hasAPIError(resp.Error) {
+		return ClientsResponse{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "urnetwork error: "+formatAPIError(resp.Error), "", false, nil)
 	}
 	return resp, nil
 }
 
-func (c *Client) fetchProxies(ctx context.Context, token []byte) (ProxiesResponse, error) {
-	raw, err := c.doGETWithRetry(ctx, token, "/network/proxies")
+func (c *Client) fetchProxies(ctx context.Context, track provider.Track, token []byte) (ProxiesResponse, error) {
+	raw, err := c.doGETWithRetry(ctx, track, token, "/network/proxies")
 	if err != nil {
 		return ProxiesResponse{}, err
 	}
-	var resp ProxiesResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return ProxiesResponse{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "invalid /network/proxies JSON payload", "", false, err)
-	}
-	if resp.Error != nil && strings.TrimSpace(resp.Error.Message) != "" {
-		return ProxiesResponse{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "urnetwork error: "+policy.SanitizeProviderText(resp.Error.Message), "", false, nil)
-	}
-	return resp, nil
+	return DecodeProxiesResponse(raw)
 }
 
-func (c *Client) fetchAPIKeys(ctx context.Context, token []byte) (APIKeysResponse, error) {
-	raw, err := c.doGETWithRetry(ctx, token, "/account/api-keys")
+func (c *Client) fetchAPIKeys(ctx context.Context, track provider.Track, token []byte) (APIKeysResponse, error) {
+	raw, err := c.doGETWithRetry(ctx, track, token, "/account/api-keys")
 	if err != nil {
 		return APIKeysResponse{}, err
 	}
@@ -519,17 +674,17 @@ func (c *Client) fetchAPIKeys(ctx context.Context, token []byte) (APIKeysRespons
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return APIKeysResponse{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "invalid /account/api-keys JSON payload", "", false, err)
 	}
-	if resp.Error != nil && strings.TrimSpace(resp.Error.Message) != "" {
-		return APIKeysResponse{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "urnetwork error: "+policy.SanitizeProviderText(resp.Error.Message), "", false, nil)
+	if hasAPIError(resp.Error) {
+		return APIKeysResponse{}, pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "urnetwork error: "+formatAPIError(resp.Error), "", false, nil)
 	}
 	return resp, nil
 }
 
-func (c *Client) removeClientAndVerify(ctx context.Context, token []byte, externalID string) error {
+func (c *Client) removeClientAndVerify(ctx context.Context, track provider.Track, token []byte, externalID string) error {
 	if strings.TrimSpace(externalID) == "" {
 		return pberrors.NewValidation("external_id is required", nil)
 	}
-	raw, err := c.doPOSTNoRetry(ctx, token, "/network/remove-clients", RemoveClientsRequest{
+	raw, err := c.doPOSTNoRetry(ctx, track, token, "/network/remove-clients", RemoveClientsRequest{
 		ClientIDs: []string{externalID},
 	})
 	if err != nil {
@@ -540,13 +695,13 @@ func (c *Client) removeClientAndVerify(ctx context.Context, token []byte, extern
 		if err := json.Unmarshal(raw, &resp); err != nil {
 			return pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "invalid /network/remove-clients response", "", false, err)
 		}
-		if resp.Error != nil && strings.TrimSpace(resp.Error.Message) != "" {
-			return pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "urnetwork remove error: "+policy.SanitizeProviderText(resp.Error.Message), "", false, nil)
+		if hasAPIError(resp.Error) {
+			return pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "urnetwork remove error: "+formatAPIError(resp.Error), "", false, nil)
 		}
 	}
 
 	// Mandatory post-delete verification read.
-	proxiesResp, err := c.fetchProxies(ctx, token)
+	proxiesResp, err := c.fetchProxies(ctx, track, token)
 	if err != nil {
 		return err
 	}
@@ -555,7 +710,7 @@ func (c *Client) removeClientAndVerify(ctx context.Context, token []byte, extern
 			return pberrors.NewProviderNetwork(pberrors.CodeProviderAppError, "client still listed in /network/proxies after removal", "", false, nil)
 		}
 	}
-	clientsResp, err := c.fetchClients(ctx, token)
+	clientsResp, err := c.fetchClients(ctx, track, token)
 	if err != nil {
 		return err
 	}
@@ -567,7 +722,7 @@ func (c *Client) removeClientAndVerify(ctx context.Context, token []byte, extern
 	return nil
 }
 
-func (c *Client) doGETWithRetry(ctx context.Context, token []byte, path string) ([]byte, error) {
+func (c *Client) doGETWithRetry(ctx context.Context, track provider.Track, token []byte, path string) ([]byte, error) {
 	if len(token) == 0 {
 		return nil, pberrors.NewValidation("urnetwork token is empty", nil)
 	}
@@ -577,6 +732,9 @@ func (c *Client) doGETWithRetry(ctx context.Context, token []byte, path string) 
 	for attempt := 0; attempt < attempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, pberrors.NewProviderNetwork(pberrors.CodeProviderTimeout, "request cancelled or timed out", "", false, err)
+		}
+		if err := c.waitTrackLimit(ctx, track); err != nil {
+			return nil, pberrors.NewProviderNetwork(pberrors.CodeProviderTimeout, "request cancelled while rate limited", "", false, err)
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
@@ -638,9 +796,12 @@ func (c *Client) doGETWithRetry(ctx context.Context, token []byte, path string) 
 	return nil, lastErr
 }
 
-func (c *Client) doPOSTNoRetry(ctx context.Context, token []byte, path string, payload any) ([]byte, error) {
+func (c *Client) doPOSTNoRetry(ctx context.Context, track provider.Track, token []byte, path string, payload any) ([]byte, error) {
 	if len(token) == 0 {
 		return nil, pberrors.NewValidation("urnetwork token is empty", nil)
+	}
+	if err := c.waitTrackLimit(ctx, track); err != nil {
+		return nil, pberrors.NewProviderNetwork(pberrors.CodeProviderTimeout, "request cancelled while rate limited", "", false, err)
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -676,7 +837,7 @@ func (c *Client) doPOSTNoRetry(ctx context.Context, token []byte, path string, p
 
 func (c *Client) backoffDuration(attempt int, retryAfter string) time.Duration {
 	if retryAfter != "" {
-		if secs, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && secs > 0 {
+		if secs, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && secs >= 0 {
 			d := time.Duration(secs) * time.Second
 			if d > c.maxBackoff {
 				return c.maxBackoff
@@ -694,6 +855,12 @@ func (c *Client) backoffDuration(attempt int, retryAfter string) time.Duration {
 		}
 	}
 
+	if attempt < 0 {
+		attempt = 0
+	}
+	if attempt > 30 {
+		attempt = 30
+	}
 	d := c.baseBackoff << attempt
 	if d > c.maxBackoff || d <= 0 {
 		d = c.maxBackoff
@@ -778,10 +945,12 @@ func extractCorrelationTag(cl ClientItem) string {
 	if strings.HasPrefix(devName, "pb_") || strings.HasPrefix(devName, "pb-") {
 		return devName
 	}
-	if idx := strings.Index(desc, "[pb_"); idx >= 0 {
-		rest := desc[idx+1:]
-		if end := strings.IndexByte(rest, ']'); end > 0 {
-			return rest[:end]
+	for _, marker := range []string{"[pb_", "[pb-"} {
+		if idx := strings.Index(desc, marker); idx >= 0 {
+			rest := desc[idx+1:]
+			if end := strings.IndexByte(rest, ']'); end > 0 {
+				return rest[:end]
+			}
 		}
 	}
 	if strings.HasPrefix(desc, "pb_") || strings.HasPrefix(desc, "pb-") {
@@ -803,10 +972,16 @@ func parseProxyConfigResult(res *ProxyConfigResult, fallbackProto provider.Proto
 		res.SOCKS5URL,
 	)
 
+	proto := fallbackProto
+	if strings.TrimSpace(res.HTTPSProxyURL) == "" && strings.TrimSpace(res.HTTPProxyURL) == "" &&
+		(strings.TrimSpace(res.SOCKS5URL) != "" || strings.TrimSpace(res.SOCKSProxyURL) != "") {
+		proto = provider.ProtocolSOCKS5
+	}
+
 	cred := provider.ResolvedCredential{
 		Track:    provider.TrackHostedProxy,
-		Protocol: fallbackProto,
-		Host:     policy.SanitizeProviderText(res.Host),
+		Protocol: proto,
+		Host:     policy.SanitizeProviderText(strings.TrimSpace(res.Host)),
 		Port:     res.Port,
 		Username: res.Username,
 		Password: res.Password,
@@ -815,24 +990,43 @@ func parseProxyConfigResult(res *ProxyConfigResult, fallbackProto provider.Proto
 
 	if rawURL != "" {
 		u, err := url.Parse(rawURL)
-		if err == nil {
-			if cred.Host == "" {
-				cred.Host = u.Hostname()
+		if err != nil {
+			return provider.ResolvedCredential{}, fmt.Errorf("invalid proxy URL in proxy_config_result: %w", err)
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "socks", "socks5", "socks5h":
+			cred.Protocol = provider.ProtocolSOCKS5
+		case "https", "http", "":
+			// Keep fallbackProto (ProtocolHTTPS for HostedProxy) when httptest uses http:// in https_proxy_url.
+		default:
+			return provider.ResolvedCredential{}, fmt.Errorf("unsupported proxy URL scheme %q", u.Scheme)
+		}
+		if cred.Host == "" {
+			cred.Host = policy.SanitizeProviderText(strings.TrimSpace(u.Hostname()))
+		}
+		if portStr := u.Port(); portStr != "" {
+			p, pErr := strconv.Atoi(portStr)
+			if pErr != nil || p < 1 || p > 65535 {
+				return provider.ResolvedCredential{}, fmt.Errorf("invalid proxy port %q", portStr)
 			}
-			if cred.Port == 0 && u.Port() != "" {
-				if p, pErr := strconv.Atoi(u.Port()); pErr == nil {
-					cred.Port = p
-				}
-			}
-			if u.User != nil {
-				if cred.Username == "" {
-					cred.Username = u.User.Username()
-				}
-				if p, has := u.User.Password(); has && cred.Password == "" {
-					cred.Password = p
-				}
+			if cred.Port == 0 {
+				cred.Port = p
 			}
 		}
+		if u.User != nil {
+			if cred.Username == "" {
+				cred.Username = u.User.Username()
+			}
+			if p, has := u.User.Password(); has && cred.Password == "" {
+				cred.Password = p
+			}
+		}
+	}
+	if cred.Port < 0 || cred.Port > 65535 {
+		return provider.ResolvedCredential{}, fmt.Errorf("invalid proxy port %d", cred.Port)
+	}
+	if strings.ContainsAny(cred.Host, " \t\r\n/\\?#") {
+		return provider.ResolvedCredential{}, errors.New("invalid proxy host in proxy_config_result")
 	}
 	if cred.Password == "" && res.AuthToken != "" {
 		cred.Password = res.AuthToken

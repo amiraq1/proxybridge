@@ -39,13 +39,14 @@ type ServerConfig struct {
 
 // Server exposes ProxyBridge read/broker/approval-gated operations over standard MCP stdio.
 type Server struct {
-	svc        *core.Service
-	sessions   *proxy.SessionManager
-	diagOpts   proxy.ForwarderOptions
-	cfg        ServerConfig
-	mu         sync.Mutex
-	clientName string
-	outMu      sync.Mutex
+	svc          *core.Service
+	sessions     *proxy.SessionManager
+	diagOpts     proxy.ForwarderOptions
+	cfg          ServerConfig
+	mu           sync.Mutex
+	clientName   string
+	clientLocked bool
+	outMu        sync.Mutex
 }
 
 // NewServer constructs a client-agnostic MCP server.
@@ -75,12 +76,13 @@ func (s *Server) actor() string {
 func (s *Server) setClientNameFromInit(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cfg.ClientNameExplicit {
+	if s.cfg.ClientNameExplicit || s.clientLocked {
 		return
 	}
 	if clean := sanitizeClientName(name); clean != "" {
 		s.clientName = clean
 	}
+	s.clientLocked = true
 }
 
 // Serve processes newline-delimited JSON-RPC 2.0 MCP messages on in/out until EOF or ctx cancel.
@@ -140,11 +142,12 @@ type rpcResponse struct {
 }
 
 func (s *Server) handleRawMessage(ctx context.Context, raw []byte, out, errOut io.Writer) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+	var req rpcRequest
+	if err := decodeStrictJSON(raw, &req); err != nil {
 		code := -32700
 		msg := "parse error"
-		if err == nil && top == nil {
+		var anyVal any
+		if json.Unmarshal(raw, &anyVal) == nil {
 			code = -32600
 			msg = "invalid JSON-RPC 2.0 request"
 		}
@@ -152,16 +155,6 @@ func (s *Server) handleRawMessage(ctx context.Context, raw []byte, out, errOut i
 			JSONRPC: "2.0",
 			ID:      json.RawMessage("null"),
 			Error:   &rpcError{Code: code, Message: msg},
-		})
-		return
-	}
-
-	var req rpcRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
-		_ = s.writeResponse(out, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      json.RawMessage("null"),
-			Error:   &rpcError{Code: -32700, Message: "parse error"},
 		})
 		return
 	}
@@ -188,14 +181,25 @@ func (s *Server) handleRawMessage(ctx context.Context, raw []byte, out, errOut i
 	}
 
 	if strings.HasPrefix(req.Method, "notifications/") {
+		if !isNotification {
+			_ = s.writeResponse(out, rpcResponse{
+				JSONRPC: "2.0",
+				ID:      respID,
+				Error:   &rpcError{Code: -32600, Message: "notification must not include id"},
+			})
+		}
 		return
 	}
 
 	switch req.Method {
 	case "initialize":
-		res := s.handleInitialize(req.Params)
+		res, rpcErr := s.handleInitialize(req.Params)
 		if !isNotification {
-			_ = s.writeResponse(out, rpcResponse{JSONRPC: "2.0", ID: respID, Result: res})
+			if rpcErr != nil {
+				_ = s.writeResponse(out, rpcResponse{JSONRPC: "2.0", ID: respID, Error: rpcErr})
+			} else {
+				_ = s.writeResponse(out, rpcResponse{JSONRPC: "2.0", ID: respID, Result: res})
+			}
 		}
 	case "ping":
 		if !isNotification {
@@ -255,7 +259,7 @@ func validResponseID(raw json.RawMessage) json.RawMessage {
 	return nil
 }
 
-func (s *Server) handleInitialize(rawParams json.RawMessage) map[string]any {
+func (s *Server) handleInitialize(rawParams json.RawMessage) (map[string]any, *rpcError) {
 	var p struct {
 		ProtocolVersion string `json:"protocolVersion"`
 		ClientInfo      struct {
@@ -263,12 +267,13 @@ func (s *Server) handleInitialize(rawParams json.RawMessage) map[string]any {
 			Version string `json:"version"`
 		} `json:"clientInfo"`
 	}
-	if len(rawParams) > 0 {
-		_ = json.Unmarshal(rawParams, &p)
+	trimmed := bytes.TrimSpace(rawParams)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &p); err != nil {
+			return nil, &rpcError{Code: -32602, Message: "invalid initialize parameters"}
+		}
 	}
-	if p.ClientInfo.Name != "" {
-		s.setClientNameFromInit(p.ClientInfo.Name)
-	}
+	s.setClientNameFromInit(p.ClientInfo.Name)
 	protoVer := defaultProtocolVersion
 	switch strings.TrimSpace(p.ProtocolVersion) {
 	case "2024-11-05", "2025-03-26", "2025-06-18":
@@ -285,7 +290,7 @@ func (s *Server) handleInitialize(rawParams json.RawMessage) map[string]any {
 			"name":    "proxybridge",
 			"version": s.cfg.ServerVersion,
 		},
-	}
+	}, nil
 }
 
 type callToolParams struct {
@@ -401,6 +406,12 @@ func (s *Server) handleToolCall(ctx context.Context, rawParams json.RawMessage) 
 			s.svc.RecordAuditEvent(ctx, actor, "proxybridge mcp serve", contracts.ScopeRead, "diag.run", "", "error", map[string]string{"reason": "invalid arguments"})
 			return toolErrorResult(pberrors.NewValidation("proxy_id is required", err), nil), nil
 		}
+		if in.Samples < 0 || in.Samples > diagnostics.MaxSamples {
+			return toolErrorResult(pberrors.NewValidation(fmt.Sprintf("samples must be between 1 and %d", diagnostics.MaxSamples), nil), nil), nil
+		}
+		if in.TimeoutSeconds < 0 || in.TimeoutSeconds > int(diagnostics.MaxTimeout.Seconds()) {
+			return toolErrorResult(pberrors.NewValidation(fmt.Sprintf("timeout_seconds must be between 1 and %d", int(diagnostics.MaxTimeout.Seconds())), nil), nil), nil
+		}
 		compareDirect := true
 		if in.CompareDirect != nil {
 			compareDirect = *in.CompareDirect
@@ -444,6 +455,9 @@ func (s *Server) handleToolCall(ctx context.Context, rawParams json.RawMessage) 
 		if err := decodeStrictJSON(argsRaw, &in); err != nil {
 			s.svc.RecordAuditEvent(ctx, actor, "proxybridge mcp serve", contracts.ScopeRead, "diag.history", "", "error", map[string]string{"reason": "invalid arguments"})
 			return toolErrorResult(pberrors.NewValidation("invalid arguments for diag.history", err), nil), nil
+		}
+		if in.Limit < 0 || in.Limit > 200 {
+			return toolErrorResult(pberrors.NewValidation("limit must be between 1 and 200", nil), nil), nil
 		}
 		items, err := s.svc.DiagnosticsHistory(ctx, actor, in.ProxyID, in.Limit)
 		if err != nil {
@@ -737,13 +751,13 @@ func toolDefinitions() []map[string]any {
 				"type": "object", "additionalProperties": false, "required": []string{"proxy_id"},
 				"properties": map[string]any{
 					"proxy_id":          map[string]any{"type": "string"},
-					"samples":           map[string]any{"type": "integer", "minimum": 1},
+					"samples":           map[string]any{"type": "integer", "minimum": 1, "maximum": diagnostics.MaxSamples},
 					"target_url":        map[string]any{"type": "string"},
 					"ip_endpoint":       map[string]any{"type": "string"},
 					"dns_host":          map[string]any{"type": "string"},
 					"check_dns_leak":    map[string]any{"type": "boolean"},
 					"dns_leak_endpoint": map[string]any{"type": "string"},
-					"timeout_seconds":   map[string]any{"type": "integer", "minimum": 1},
+					"timeout_seconds":   map[string]any{"type": "integer", "minimum": 1, "maximum": int(diagnostics.MaxTimeout.Seconds())},
 					"compare_direct":    map[string]any{"type": "boolean"},
 				},
 			},
@@ -755,7 +769,7 @@ func toolDefinitions() []map[string]any {
 				"type": "object", "additionalProperties": false,
 				"properties": map[string]any{
 					"proxy_id": map[string]any{"type": "string"},
-					"limit":    map[string]any{"type": "integer", "minimum": 1},
+					"limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
 				},
 			},
 		},

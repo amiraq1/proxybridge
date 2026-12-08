@@ -209,3 +209,122 @@ func TestDenyRequestUpdatesStatusAndAudits(t *testing.T) {
 		t.Fatalf("expected exit code 3 when using denied approval, got %d (%v)", pberrors.ExitCodeOf(err), err)
 	}
 }
+
+func TestReconcilePendingCrashRecoveryAndNoDuplicateCreate(t *testing.T) {
+	svc, store, _, _, mockProv := setupCoreFixture(t)
+	ctx := context.Background()
+
+	// Seed a remote proxy inside mockProv that looks like a crashed POST /auth-client where
+	// the remote call succeeded before local SQLite updated from 'sent' -> 'confirmed'.
+	remote, err := mockProv.CreateHostedProxy(ctx, provider.AuthMaterial{
+		Track:  provider.TrackHostedProxy,
+		Secret: []byte("mock-secret-m1"),
+	}, provider.HostedProxySpec{
+		CorrelationTag: "pb_crashed_sent",
+		Protocol:       provider.ProtocolHTTPS,
+		LocationCode:   "us-east",
+		Label:          "recovered-node",
+	})
+	if err != nil {
+		t.Fatalf("seed mock remote failed: %v", err)
+	}
+	now := time.Now().UTC()
+	if err := store.SaveProxy(ctx, core.ProxyRecord{
+		ID:             "px_crashed_sent",
+		ProviderID:     "prov_mock",
+		Track:          provider.TrackHostedProxy,
+		CorrelationTag: "pb_crashed_sent",
+		Protocol:       provider.ProtocolHTTPS,
+		LocationCode:   "us-east",
+		Label:          "recovered-node",
+		Status:         "provisioning",
+		CredRef:        "proxy/px_crashed_sent/cred",
+		MetadataJSON:   "{}",
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}); err != nil {
+		t.Fatalf("SaveProxy sent failed: %v", err)
+	}
+	if _, err := store.BeginIntent(ctx, core.JournalIntentInput{
+		ID:             "jrn_sent_1",
+		Operation:      "proxy.create",
+		ResourceKind:   "hosted_proxy",
+		ProviderID:     "prov_mock",
+		CorrelationTag: "pb_crashed_sent",
+	}); err != nil {
+		t.Fatalf("BeginIntent sent failed: %v", err)
+	}
+	if err := store.MarkSent(ctx, "jrn_sent_1"); err != nil {
+		t.Fatalf("MarkSent failed: %v", err)
+	}
+
+	// Also seed a crashed 'intent' entry whose remote call never happened -> must be aborted.
+	if err := store.SaveProxy(ctx, core.ProxyRecord{
+		ID:             "px_crashed_intent",
+		ProviderID:     "prov_mock",
+		Track:          provider.TrackHostedProxy,
+		CorrelationTag: "pb_crashed_intent",
+		Protocol:       provider.ProtocolHTTPS,
+		LocationCode:   "us-east",
+		Label:          "aborted-node",
+		Status:         "provisioning",
+		MetadataJSON:   "{}",
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}); err != nil {
+		t.Fatalf("SaveProxy intent failed: %v", err)
+	}
+	if _, err := store.BeginIntent(ctx, core.JournalIntentInput{
+		ID:             "jrn_intent_1",
+		Operation:      "proxy.create",
+		ResourceKind:   "hosted_proxy",
+		ProviderID:     "prov_mock",
+		CorrelationTag: "pb_crashed_intent",
+	}); err != nil {
+		t.Fatalf("BeginIntent intent failed: %v", err)
+	}
+
+	recSum, err := svc.ReconcilePending(ctx, "cli:local", "prov_mock")
+	if err != nil {
+		t.Fatalf("ReconcilePending failed: %v", err)
+	}
+	if recSum.Checked != 2 || recSum.Reconciled != 1 || recSum.Aborted != 1 || recSum.Unresolved != 0 {
+		t.Fatalf("unexpected reconcile summary: %+v", recSum)
+	}
+
+	pxRecovered, err := store.GetProxy(ctx, "px_crashed_sent")
+	if err != nil || pxRecovered.Status != "active" || pxRecovered.ExternalID != remote.ExternalID {
+		t.Fatalf("expected recovered proxy active with external_id=%q, got %+v err=%v", remote.ExternalID, pxRecovered, err)
+	}
+	pxAborted, err := store.GetProxy(ctx, "px_crashed_intent")
+	if err != nil || pxAborted.Status != "error" {
+		t.Fatalf("expected aborted intent proxy status=error, got %+v err=%v", pxAborted, err)
+	}
+}
+
+func TestRotateVaultKeyApprovalGateAndReencryption(t *testing.T) {
+	svc, _, vault, pol, _ := setupCoreFixture(t)
+	ctx := context.Background()
+
+	oldPass := []byte("vault-pass-m1")
+	newPass := []byte("vault-pass-rotated-m2")
+
+	// Non-interactive MCP actor must obtain out-of-band approval before rotating vault master key.
+	pending, err := svc.RotateVaultKey(ctx, "mcp:agent", "", true, oldPass, newPass)
+	if err == nil || pending == nil || pberrors.ExitCodeOf(err) != contracts.ExitPolicyOrApproval {
+		t.Fatalf("expected pending approval for MCP vault.rotate, got pending=%+v err=%v", pending, err)
+	}
+	if err := pol.Approve(ctx, pending.ApprovalID, "human:tty", "approved rotation"); err != nil {
+		t.Fatalf("Approve failed: %v", err)
+	}
+	if _, err := svc.RotateVaultKey(ctx, "mcp:agent", pending.ApprovalID, false, oldPass, newPass); err != nil {
+		t.Fatalf("approved RotateVaultKey failed: %v", err)
+	}
+	_ = vault.Lock()
+	if err := vault.Unlock(ctx, oldPass); !errors.Is(err, secrets.ErrInvalidPassphrase) {
+		t.Fatalf("expected old passphrase rejected after rotation, got %v", err)
+	}
+	if err := vault.Unlock(ctx, newPass); err != nil {
+		t.Fatalf("expected new passphrase accepted after rotation, got %v", err)
+	}
+}

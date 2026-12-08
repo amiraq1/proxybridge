@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -37,6 +38,11 @@ type Store interface {
 	QueryAuditRecords(ctx context.Context, filter AuditFilter) ([]AuditRecord, error)
 }
 
+// StreamingStore is optionally implemented by Store for O(1)-memory chain verification.
+type StreamingStore interface {
+	StreamAuditRecords(ctx context.Context, fn func(AuditRecord) error) error
+}
+
 // Logger implements AuditLogger using a transactional SQLite audit store.
 type Logger struct {
 	store Store
@@ -63,6 +69,11 @@ func (l *Logger) Append(ctx context.Context, event AuditEvent) (AuditRecord, err
 	}
 
 	event.Timestamp = event.Timestamp.UTC()
+	if strings.TrimSpace(event.EventID) == "" {
+		var rnd [8]byte
+		_, _ = rand.Read(rnd[:])
+		event.EventID = "aud_" + hex.EncodeToString(rnd[:])
+	}
 	if strings.TrimSpace(event.DetailsJSON) == "" {
 		event.DetailsJSON = "{}"
 	} else if !json.Valid([]byte(event.DetailsJSON)) {
@@ -80,65 +91,91 @@ func (l *Logger) VerifyChain(ctx context.Context) (ChainVerification, error) {
 	if l == nil || l.store == nil {
 		return ChainVerification{}, pberrors.NewGeneral("audit store not configured", nil)
 	}
-	rows, err := l.store.ListAllAuditRecords(ctx)
-	if err != nil {
-		return ChainVerification{}, err
+
+	expectedSeq := int64(1)
+	expectedPrev := GenesisPrevHash
+	var last AuditRecord
+	var count int64
+	var broken *ChainVerification
+
+	checkRow := func(r AuditRecord) error {
+		count++
+		if r.Seq != expectedSeq {
+			seq := r.Seq
+			broken = &ChainVerification{
+				Valid:         false,
+				CheckedCount:  expectedSeq - 1,
+				LastSeq:       expectedSeq - 1,
+				BrokenAtSeq:   &seq,
+				FailureReason: fmt.Sprintf("sequence gap or mismatch: expected %d, got %d", expectedSeq, r.Seq),
+			}
+			return errVerifyStopped
+		}
+		if r.PrevHash != expectedPrev {
+			seq := r.Seq
+			broken = &ChainVerification{
+				Valid:         false,
+				CheckedCount:  expectedSeq - 1,
+				LastSeq:       expectedSeq - 1,
+				BrokenAtSeq:   &seq,
+				FailureReason: "prev_hash linkage mismatch",
+			}
+			return errVerifyStopped
+		}
+		expectedHash := ComputeEntryHash(r.Seq, r.PrevHash, r.AuditEvent)
+		if r.EntryHash != expectedHash {
+			seq := r.Seq
+			broken = &ChainVerification{
+				Valid:         false,
+				CheckedCount:  expectedSeq - 1,
+				LastSeq:       expectedSeq - 1,
+				BrokenAtSeq:   &seq,
+				FailureReason: "entry_hash checksum mismatch (record modified)",
+			}
+			return errVerifyStopped
+		}
+		expectedPrev = r.EntryHash
+		expectedSeq++
+		last = r
+		return nil
 	}
-	if len(rows) == 0 {
+
+	if streamer, ok := l.store.(StreamingStore); ok {
+		err := streamer.StreamAuditRecords(ctx, checkRow)
+		if err != nil && !errors.Is(err, errVerifyStopped) {
+			return ChainVerification{}, err
+		}
+	} else {
+		rows, err := l.store.ListAllAuditRecords(ctx)
+		if err != nil {
+			return ChainVerification{}, err
+		}
+		for _, r := range rows {
+			if err := checkRow(r); err != nil {
+				break
+			}
+		}
+	}
+
+	if broken != nil {
+		return *broken, nil
+	}
+	if count == 0 {
 		return ChainVerification{
 			Valid:        true,
 			CheckedCount: 0,
 			LastSeq:      0,
 		}, nil
 	}
-
-	expectedSeq := int64(1)
-	expectedPrev := GenesisPrevHash
-
-	for _, r := range rows {
-		if r.Seq != expectedSeq {
-			seq := r.Seq
-			return ChainVerification{
-				Valid:         false,
-				CheckedCount:  expectedSeq - 1,
-				LastSeq:       expectedSeq - 1,
-				BrokenAtSeq:   &seq,
-				FailureReason: fmt.Sprintf("sequence gap or mismatch: expected %d, got %d", expectedSeq, r.Seq),
-			}, nil
-		}
-		if r.PrevHash != expectedPrev {
-			seq := r.Seq
-			return ChainVerification{
-				Valid:         false,
-				CheckedCount:  expectedSeq - 1,
-				LastSeq:       expectedSeq - 1,
-				BrokenAtSeq:   &seq,
-				FailureReason: "prev_hash linkage mismatch",
-			}, nil
-		}
-		expectedHash := ComputeEntryHash(r.Seq, r.PrevHash, r.AuditEvent)
-		if r.EntryHash != expectedHash {
-			seq := r.Seq
-			return ChainVerification{
-				Valid:         false,
-				CheckedCount:  expectedSeq - 1,
-				LastSeq:       expectedSeq - 1,
-				BrokenAtSeq:   &seq,
-				FailureReason: "entry_hash checksum mismatch (record modified)",
-			}, nil
-		}
-		expectedPrev = r.EntryHash
-		expectedSeq++
-	}
-
-	last := rows[len(rows)-1]
 	return ChainVerification{
 		Valid:         true,
-		CheckedCount:  int64(len(rows)),
+		CheckedCount:  count,
 		LastSeq:       last.Seq,
 		LastEntryHash: last.EntryHash,
 	}, nil
 }
+
+var errVerifyStopped = errors.New("audit verify stopped")
 
 func (l *Logger) Query(ctx context.Context, filter AuditFilter) ([]AuditRecord, error) {
 	if l == nil || l.store == nil {

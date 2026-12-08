@@ -15,6 +15,7 @@ import (
 const (
 	DefaultSessionTTL = 5 * time.Minute
 	MaxSessionTTL     = 30 * time.Minute
+	MaxActiveSessions = 32
 )
 
 type activeSession struct {
@@ -24,12 +25,13 @@ type activeSession struct {
 	timer      *time.Timer
 }
 
-// SessionManager manages TTL-bound ephemeral local HTTP forwarder sessions for MCP/clients.
+// SessionManager manages TTL-bound ephemeral local HTTP/SOCKS5 forwarder sessions for MCP/clients.
 type SessionManager struct {
 	mu       sync.Mutex
 	opts     ForwarderOptions
 	sessions map[string]*activeSession
 	onExpire func(sessionID, proxyID, ownerActor string)
+	expireWG sync.WaitGroup
 }
 
 // NewSessionManager creates a SessionManager implementing core.SessionBroker.
@@ -48,6 +50,14 @@ func (m *SessionManager) SetExpireHook(fn func(sessionID, proxyID, ownerActor st
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.onExpire = fn
+}
+
+// SetAllowedCIDRStrings updates the allowed egress CIDRs applied to newly opened sessions.
+func (m *SessionManager) SetAllowedCIDRStrings(cidrs []string) {
+	parsed := ParseCIDRStrings(cidrs)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.opts.AllowedCIDRs = parsed
 }
 
 // OpenSession starts an authenticated ephemeral 127.0.0.1 forwarder bound to ttl.
@@ -69,15 +79,23 @@ func (m *SessionManager) OpenSession(
 		ttl = MaxSessionTTL
 	}
 
+	m.mu.Lock()
+	activeCount := len(m.sessions)
+	opts := m.opts
+	m.mu.Unlock()
+	if activeCount >= MaxActiveSessions {
+		return contracts.BrokerSessionInfo{}, pberrors.NewConflict("maximum concurrent broker sessions reached")
+	}
+
 	hexID, err := randomHex(12)
 	if err != nil {
 		return contracts.BrokerSessionInfo{}, pberrors.NewGeneral("failed generating session id", err)
 	}
 	sessionID := "sess_" + hexID
 
-	fwd, err := StartForwarder(cred, m.opts)
+	fwd, err := StartForwarder(cred, opts)
 	if err != nil {
-		return contracts.BrokerSessionInfo{}, pberrors.NewGeneral("failed starting ephemeral broker session", err)
+		return contracts.BrokerSessionInfo{}, err
 	}
 
 	now := time.Now().UTC()
@@ -91,7 +109,14 @@ func (m *SessionManager) OpenSession(
 	}
 
 	m.mu.Lock()
+	if len(m.sessions) >= MaxActiveSessions {
+		m.mu.Unlock()
+		_ = fwd.Close()
+		return contracts.BrokerSessionInfo{}, pberrors.NewConflict("maximum concurrent broker sessions reached")
+	}
 	timer := time.AfterFunc(ttl, func() {
+		m.expireWG.Add(1)
+		defer m.expireWG.Done()
 		m.expireSession(sessionID)
 	})
 	m.sessions[sessionID] = &activeSession{
@@ -145,7 +170,8 @@ func (m *SessionManager) CloseSession(sessionID string) (contracts.BrokerSession
 	}, nil
 }
 
-// CloseAll closes all active sessions cleanly (e.g., on MCP server shutdown).
+// CloseAll closes all active sessions cleanly (e.g., on MCP server shutdown)
+// and waits for any in-flight expiry hooks to complete.
 func (m *SessionManager) CloseAll() {
 	m.mu.Lock()
 	items := make([]*activeSession, 0, len(m.sessions))
@@ -161,6 +187,7 @@ func (m *SessionManager) CloseAll() {
 	for _, s := range items {
 		_ = s.fwd.Close()
 	}
+	m.expireWG.Wait()
 }
 
 func (m *SessionManager) expireSession(sessionID string) {

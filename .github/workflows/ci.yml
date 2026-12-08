@@ -57,11 +57,50 @@ jobs:
           go test -run=^$ -fuzz=FuzzParseWireGuardConfig -fuzztime=5s ./internal/providers/wireguard
           go test -run=^$ -fuzz=FuzzMCPServerInput -fuzztime=5s ./internal/mcp
           go test -run=^$ -fuzz=FuzzVaultDecrypt -fuzztime=5s ./internal/secrets
+          go test -run=^$ -fuzz=FuzzHTTPConnectParsing -fuzztime=5s ./internal/proxy
+          go test -run=^$ -fuzz=FuzzSOCKS5ProtocolParsing -fuzztime=5s ./internal/proxy
+          go test -run=^$ -fuzz=FuzzParamsHashCanonicalization -fuzztime=5s ./internal/core
+          go test -run=^$ -fuzz=FuzzURnetworkResponseParsing -fuzztime=5s ./internal/providers/urnetwork
+
+      - name: Verify gomobile Go bridge compiles (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        run: go build ./pkg/bridge/...
+
+      - name: Verify test fixtures contain no unredacted tokens
+        run: |
+          if grep -rnE "(urn_live_|-----BEGIN (OPENSSH|RSA|EC) PRIVATE KEY-----)" tests/fixtures/; then
+            echo "Potential unredacted secret found in tests/fixtures/"
+            exit 1
+          fi
 
       - name: Run govulncheck
         env:
           CGO_ENABLED: "0"
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  windows-test:
+    name: Windows (CGO_ENABLED=0)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+
+      - name: Run go vet (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        run: go vet ./...
+
+      - name: Run tests (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        run: go test -count=1 ./...
 
   cross-compile:
     name: Cross-Compile (${{ matrix.goos }}/${{ matrix.goarch }})
@@ -82,8 +121,14 @@ jobs:
           - goos: windows
             goarch: amd64
             ext: ".exe"
+          - goos: windows
+            goarch: arm64
+            ext: ".exe"
           - goos: darwin
             goarch: arm64
+            ext: ""
+          - goos: darwin
+            goarch: amd64
             ext: ""
     steps:
       - name: Checkout repository

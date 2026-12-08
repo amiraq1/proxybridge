@@ -30,7 +30,10 @@ data class PendingChallengeOperation(
 )
 
 data class ProxyBridgeUiState(
-    val isBusy: Boolean = false,
+    val activeOperations: Int = 0,
+    val isRefreshing: Boolean = false,
+    val isAwaitingBiometric: Boolean = false,
+    val hasLoadedInitial: Boolean = false,
     val status: StatusSummary? = null,
     val providers: List<ProviderSummary> = emptyList(),
     val proxies: List<ProxySummary> = emptyList(),
@@ -42,7 +45,9 @@ data class ProxyBridgeUiState(
     val activeChallenge: PendingChallengeOperation? = null,
     val bannerMessage: String? = null,
     val errorMessage: String? = null
-)
+) {
+    val isBusy: Boolean get() = activeOperations > 0 || isRefreshing || isAwaitingBiometric
+}
 
 class ProxyBridgeViewModel(
     private val repository: ProxyBridgeRepository,
@@ -58,41 +63,43 @@ class ProxyBridgeViewModel(
 
     fun refreshAll() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, errorMessage = null) }
-            val (statusRes, provRes, proxyRes, apprRes, histRes) = withContext(ioDispatcher) {
-                RefreshBundle(
-                    status = repository.getStatus(),
-                    providers = repository.listProviders(),
-                    proxies = repository.listProxies(),
-                    approvals = repository.listApprovals(""),
-                    history = repository.diagnosticsHistory("", 20L)
-                )
+            _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
+            val bundle = try {
+                withContext(ioDispatcher) {
+                    RefreshBundle(
+                        status = repository.getStatus(),
+                        providers = repository.listProviders(),
+                        proxies = repository.listProxies(),
+                        approvals = repository.listApprovals(""),
+                        history = repository.diagnosticsHistory("", 20L)
+                    )
+                }
+            } finally {
+                _uiState.update { it.copy(isRefreshing = false, hasLoadedInitial = true) }
             }
             _uiState.update { cur ->
                 cur.copy(
-                    isBusy = false,
-                    status = (statusRes as? BridgeResult.Success)?.data ?: cur.status,
-                    providers = (provRes as? BridgeResult.Success)?.data ?: cur.providers,
-                    proxies = (proxyRes as? BridgeResult.Success)?.data ?: cur.proxies,
-                    approvals = (apprRes as? BridgeResult.Success)?.data ?: cur.approvals,
-                    diagnosticsHistory = (histRes as? BridgeResult.Success)?.data ?: cur.diagnosticsHistory,
-                    errorMessage = firstError(statusRes, provRes, proxyRes, apprRes)
+                    status = (bundle.status as? BridgeResult.Success)?.data ?: cur.status,
+                    providers = (bundle.providers as? BridgeResult.Success)?.data ?: cur.providers,
+                    proxies = (bundle.proxies as? BridgeResult.Success)?.data ?: cur.proxies,
+                    approvals = (bundle.approvals as? BridgeResult.Success)?.data ?: cur.approvals,
+                    diagnosticsHistory = (bundle.history as? BridgeResult.Success)?.data ?: cur.diagnosticsHistory,
+                    errorMessage = firstError(bundle.status, bundle.providers, bundle.proxies, bundle.approvals)
                 )
             }
         }
     }
 
     fun unlockVault(passphraseProvider: () -> String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
+        _uiState.update { it.copy(isAwaitingBiometric = false) }
+        launchTracked {
             val err = withContext(ioDispatcher) {
-                runCatching {
-                    val pass = passphraseProvider()
-                    repository.unlock(pass)
-                }.exceptionOrNull()
+                runCatching { repository.unlock(passphraseProvider()) }.exceptionOrNull()
             }
             if (err != null) {
-                _uiState.update { it.copy(isBusy = false, errorMessage = err.message ?: "Failed to unlock vault") }
+                _uiState.update {
+                    it.copy(errorMessage = sanitizeFeedbackMessage(err.message, "Failed to unlock vault"))
+                }
             } else {
                 _uiState.update { it.copy(bannerMessage = "Vault unlocked via Android Keystore") }
                 refreshAll()
@@ -101,7 +108,7 @@ class ProxyBridgeViewModel(
     }
 
     fun lockVault() {
-        viewModelScope.launch {
+        launchTracked {
             withContext(ioDispatcher) { runCatching { repository.lock() } }
             _uiState.update { it.copy(bannerMessage = "Vault locked") }
             refreshAll()
@@ -109,25 +116,22 @@ class ProxyBridgeViewModel(
     }
 
     fun verifyAudit() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
+        launchTracked {
             val res = withContext(ioDispatcher) { repository.verifyAudit() }
             when (res) {
                 is BridgeResult.Success -> _uiState.update {
                     it.copy(
-                        isBusy = false,
                         auditVerify = res.data,
                         bannerMessage = "Audit chain valid (${res.data.checkedCount} entries)"
                     )
                 }
                 is BridgeResult.Failure -> _uiState.update {
                     it.copy(
-                        isBusy = false,
                         auditVerify = res.partialData,
-                        errorMessage = "${res.code}: ${res.message}"
+                        errorMessage = formatFailure(res)
                     )
                 }
-                is BridgeResult.ApprovalRequired -> _uiState.update { it.copy(isBusy = false) }
+                is BridgeResult.ApprovalRequired -> Unit
             }
         }
     }
@@ -136,7 +140,7 @@ class ProxyBridgeViewModel(
         executeGatedWrite(
             description = "Register URnetwork provider '$displayName'",
             call = { approvalId -> repository.addURnetworkProvider(displayName, token, approvalId) },
-            onSuccessMsg = { p -> "Added URnetwork provider ${p.displayName} (${p.id})" }
+            onSuccessMsg = { p -> "Added URnetwork provider ${p.displayName}" }
         )
     }
 
@@ -144,7 +148,7 @@ class ProxyBridgeViewModel(
         executeGatedWrite(
             description = "Register local $kind provider '$displayName'",
             call = { approvalId -> repository.addLocalProvider(kind, displayName, approvalId) },
-            onSuccessMsg = { p -> "Added $kind provider ${p.displayName} (${p.id})" }
+            onSuccessMsg = { p -> "Added $kind provider ${p.displayName}" }
         )
     }
 
@@ -179,25 +183,22 @@ class ProxyBridgeViewModel(
     }
 
     fun testProxy(proxyId: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
+        launchTracked {
             val res = withContext(ioDispatcher) { repository.testProxy(proxyId) }
             when (res) {
                 is BridgeResult.Success -> _uiState.update {
                     it.copy(
-                        isBusy = false,
                         lastProxyTest = res.data,
-                        bannerMessage = "Proxy ${res.data.proxyId}: reachable=${res.data.reachable} (${res.data.latencyMs} ms, exit=${res.data.exitIp ?: "n/a"})"
+                        bannerMessage = "Proxy ${res.data.proxyId}: reachable=${res.data.reachable} (${res.data.latencyMs} ms)"
                     )
                 }
                 is BridgeResult.Failure -> _uiState.update {
                     it.copy(
-                        isBusy = false,
                         lastProxyTest = res.partialData,
-                        errorMessage = "${res.code}: ${res.message}"
+                        errorMessage = formatFailure(res)
                     )
                 }
-                is BridgeResult.ApprovalRequired -> _uiState.update { it.copy(isBusy = false) }
+                is BridgeResult.ApprovalRequired -> Unit
             }
             refreshAll()
         }
@@ -212,29 +213,39 @@ class ProxyBridgeViewModel(
     }
 
     fun runDiagnostics(proxyId: String, samples: Long, compareDirect: Boolean) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
+        launchTracked {
             val res = withContext(ioDispatcher) {
                 repository.runDiagnostics(proxyId = proxyId, samples = samples, compareDirect = compareDirect)
             }
             when (res) {
                 is BridgeResult.Success -> _uiState.update {
                     it.copy(
-                        isBusy = false,
                         lastDiagnostics = res.data,
-                        bannerMessage = "Diagnostics ${res.data.status}: avg=${res.data.avgMs}ms exit=${res.data.exitIp ?: "n/a"}"
+                        bannerMessage = "Diagnostics ${res.data.status}: avg ${res.data.avgMs} ms"
                     )
                 }
                 is BridgeResult.Failure -> _uiState.update {
                     it.copy(
-                        isBusy = false,
                         lastDiagnostics = res.partialData,
-                        errorMessage = "${res.code}: ${res.message}"
+                        errorMessage = formatFailure(res)
                     )
                 }
-                is BridgeResult.ApprovalRequired -> _uiState.update { it.copy(isBusy = false) }
+                is BridgeResult.ApprovalRequired -> Unit
             }
             refreshAll()
+        }
+    }
+
+    fun beginBiometricPrompt() {
+        _uiState.update { it.copy(isAwaitingBiometric = true) }
+    }
+
+    fun cancelBiometricPrompt(reason: String? = null) {
+        _uiState.update {
+            it.copy(
+                isAwaitingBiometric = false,
+                errorMessage = reason?.let { msg -> sanitizeFeedbackMessage(msg) } ?: it.errorMessage
+            )
         }
     }
 
@@ -245,11 +256,11 @@ class ProxyBridgeViewModel(
         note: String = "biometric-confirmed",
         unlockPassphraseProvider: (() -> String)? = null
     ) {
+        _uiState.update { it.copy(isAwaitingBiometric = false) }
         val challenge = _uiState.value.activeChallenge ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+        launchTracked {
             if (!unlockVaultIfNeeded(unlockPassphraseProvider)) {
-                return@launch
+                return@launchTracked
             }
             val approveRes = withContext(ioDispatcher) {
                 repository.approveRequest(challenge.approval.approvalId, note)
@@ -260,9 +271,9 @@ class ProxyBridgeViewModel(
                     challenge.retryWithApproval(challenge.approval.approvalId)
                 }
                 is BridgeResult.Failure -> _uiState.update {
-                    it.copy(isBusy = false, errorMessage = "${approveRes.code}: ${approveRes.message}")
+                    it.copy(errorMessage = formatFailure(approveRes))
                 }
-                is BridgeResult.ApprovalRequired -> _uiState.update { it.copy(isBusy = false) }
+                is BridgeResult.ApprovalRequired -> Unit
             }
         }
     }
@@ -285,10 +296,10 @@ class ProxyBridgeViewModel(
         note: String = "biometric-approved",
         unlockPassphraseProvider: (() -> String)? = null
     ) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
+        _uiState.update { it.copy(isAwaitingBiometric = false) }
+        launchTracked {
             if (!unlockVaultIfNeeded(unlockPassphraseProvider)) {
-                return@launch
+                return@launchTracked
             }
             val res = withContext(ioDispatcher) { repository.approveRequest(approvalId, note) }
             when (res) {
@@ -299,9 +310,54 @@ class ProxyBridgeViewModel(
                     refreshAll()
                 }
                 is BridgeResult.Failure -> _uiState.update {
-                    it.copy(isBusy = false, errorMessage = "${res.code}: ${res.message}")
+                    it.copy(errorMessage = formatFailure(res))
                 }
-                is BridgeResult.ApprovalRequired -> _uiState.update { it.copy(isBusy = false) }
+                is BridgeResult.ApprovalRequired -> Unit
+            }
+        }
+    }
+
+    /**
+     * MUST only be called after BiometricPrompt authentication succeeds.
+     */
+    fun denyPendingItemAfterBiometric(approvalId: String, note: String = "biometric-denied") {
+        _uiState.update { it.copy(isAwaitingBiometric = false) }
+        launchTracked {
+            val res = withContext(ioDispatcher) { repository.denyRequest(approvalId, note) }
+            when (res) {
+                is BridgeResult.Success -> {
+                    _uiState.update {
+                        it.copy(bannerMessage = "Denied ${res.data.approvalId}")
+                    }
+                    refreshAll()
+                }
+                is BridgeResult.Failure -> _uiState.update {
+                    it.copy(errorMessage = formatFailure(res))
+                }
+                is BridgeResult.ApprovalRequired -> Unit
+            }
+        }
+    }
+
+    fun clearFeedback() {
+        _uiState.update { it.copy(bannerMessage = null, errorMessage = null) }
+    }
+
+    private fun launchTracked(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    activeOperations = it.activeOperations + 1,
+                    errorMessage = null,
+                    bannerMessage = null
+                )
+            }
+            try {
+                block()
+            } finally {
+                _uiState.update {
+                    it.copy(activeOperations = (it.activeOperations - 1).coerceAtLeast(0))
+                }
             }
         }
     }
@@ -315,37 +371,11 @@ class ProxyBridgeViewModel(
         }
         if (unlockErr != null) {
             _uiState.update {
-                it.copy(isBusy = false, errorMessage = unlockErr.message ?: "Failed to unlock vault")
+                it.copy(errorMessage = sanitizeFeedbackMessage(unlockErr.message, "Failed to unlock vault"))
             }
             return false
         }
         return true
-    }
-
-    /**
-     * MUST only be called after BiometricPrompt authentication succeeds.
-     */
-    fun denyPendingItemAfterBiometric(approvalId: String, note: String = "biometric-denied") {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
-            val res = withContext(ioDispatcher) { repository.denyRequest(approvalId, note) }
-            when (res) {
-                is BridgeResult.Success -> {
-                    _uiState.update {
-                        it.copy(bannerMessage = "Rejected ${res.data.approvalId}")
-                    }
-                    refreshAll()
-                }
-                is BridgeResult.Failure -> _uiState.update {
-                    it.copy(isBusy = false, errorMessage = "${res.code}: ${res.message}")
-                }
-                is BridgeResult.ApprovalRequired -> _uiState.update { it.copy(isBusy = false) }
-            }
-        }
-    }
-
-    fun clearFeedback() {
-        _uiState.update { it.copy(bannerMessage = null, errorMessage = null) }
     }
 
     private fun <T> executeGatedWrite(
@@ -353,8 +383,7 @@ class ProxyBridgeViewModel(
         call: (approvalId: String) -> BridgeResult<T>,
         onSuccessMsg: (T) -> String
     ) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, errorMessage = null, bannerMessage = null) }
+        launchTracked {
             val res = withContext(ioDispatcher) { call("") }
             handleWriteOutcome(description, res, call, onSuccessMsg)
         }
@@ -374,7 +403,6 @@ class ProxyBridgeViewModel(
             is BridgeResult.ApprovalRequired -> {
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
                         activeChallenge = PendingChallengeOperation(
                             approval = res.approval,
                             description = description,
@@ -389,7 +417,7 @@ class ProxyBridgeViewModel(
             }
             is BridgeResult.Failure -> {
                 _uiState.update {
-                    it.copy(isBusy = false, errorMessage = "${res.code}: ${res.message}")
+                    it.copy(errorMessage = formatFailure(res))
                 }
             }
         }
@@ -398,10 +426,15 @@ class ProxyBridgeViewModel(
     private fun firstError(vararg results: BridgeResult<*>): String? {
         for (r in results) {
             if (r is BridgeResult.Failure) {
-                return "${r.code}: ${r.message}"
+                return formatFailure(r)
             }
         }
         return null
+    }
+
+    private fun formatFailure(failure: BridgeResult.Failure<*>): String {
+        val cleanMsg = sanitizeFeedbackMessage(failure.message)
+        return "${failure.code}: $cleanMsg"
     }
 
     private data class RefreshBundle(

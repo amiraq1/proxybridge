@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -110,6 +111,8 @@ type VaultStore struct {
 	unlocked  bool
 	masterKey []byte
 	doc       *vaultDocument
+	lastMod   time.Time
+	lastSize  int64
 }
 
 // NewVaultStore constructs a local encrypted VaultStore at the given path.
@@ -120,6 +123,8 @@ func NewVaultStore(path string) *VaultStore {
 }
 
 // ZeroBytes overwrites b with zero bytes.
+// Note: Due to Go garbage collection and stack copying, zeroization reduces
+// heap retention duration on a best-effort basis rather than providing a hard guarantee.
 func ZeroBytes(b []byte) {
 	for i := range b {
 		b[i] = 0
@@ -164,8 +169,19 @@ func (v *VaultStore) Init(ctx context.Context, passphrase []byte) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	if _, err := os.Stat(v.path); err == nil {
-		return ErrVaultAlreadyInitialized
+	unlockFile, err := lockVaultSidecar(v.path, true)
+	if err != nil {
+		return err
+	}
+	defer unlockFile()
+
+	if info, err := os.Stat(v.path); err == nil {
+		if info.IsDir() {
+			return ErrVaultCorrupted
+		}
+		if info.Size() > 0 {
+			return ErrVaultAlreadyInitialized
+		}
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("secrets: stat vault: %w", err)
 	}
@@ -207,6 +223,7 @@ func (v *VaultStore) Init(ctx context.Context, passphrase []byte) error {
 	v.masterKey = key
 	v.doc = doc
 	v.unlocked = true
+	v.updateStatLocked()
 	return nil
 }
 
@@ -221,7 +238,13 @@ func (v *VaultStore) Unlock(ctx context.Context, passphrase []byte) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	doc, err := readVaultFile(v.path)
+	unlockFile, err := lockVaultSidecar(v.path, false)
+	if err != nil {
+		return err
+	}
+	defer unlockFile()
+
+	doc, info, err := readVaultFileWithInfo(v.path)
 	if err != nil {
 		return err
 	}
@@ -248,17 +271,15 @@ func (v *VaultStore) Unlock(ctx context.Context, passphrase []byte) error {
 	v.masterKey = key
 	v.doc = doc
 	v.unlocked = true
+	v.lastMod = info.ModTime()
+	v.lastSize = info.Size()
 	return nil
 }
 
 func (v *VaultStore) Lock() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-
-	ZeroBytes(v.masterKey)
-	v.masterKey = nil
-	v.doc = nil
-	v.unlocked = false
+	v.clearUnlockedStateLocked()
 	return nil
 }
 
@@ -277,9 +298,23 @@ func (v *VaultStore) Set(ctx context.Context, key string, plaintext []byte) erro
 		return ErrVaultLocked
 	}
 
+	unlockFile, err := lockVaultSidecar(v.path, true)
+	if err != nil {
+		return err
+	}
+	defer unlockFile()
+
+	docDisk, _, err := readVaultFileWithInfo(v.path)
+	if err != nil {
+		return err
+	}
+	if err := v.verifyMasterKeyLocked(docDisk); err != nil {
+		return err
+	}
+
 	now := time.Now().UTC()
 	createdAt := now
-	if existing, ok := v.doc.Entries[key]; ok && !existing.CreatedAt.IsZero() {
+	if existing, ok := docDisk.Entries[key]; ok && !existing.CreatedAt.IsZero() {
 		createdAt = existing.CreatedAt
 	}
 
@@ -288,12 +323,13 @@ func (v *VaultStore) Set(ctx context.Context, key string, plaintext []byte) erro
 		return err
 	}
 
-	docCopy := cloneVaultDoc(v.doc)
+	docCopy := cloneVaultDoc(docDisk)
 	docCopy.Entries[key] = rec
 	if err := writeVaultFileAtomic(v.path, docCopy); err != nil {
 		return err
 	}
 	v.doc = docCopy
+	v.updateStatLocked()
 	return nil
 }
 
@@ -306,12 +342,36 @@ func (v *VaultStore) Get(ctx context.Context, key string) ([]byte, error) {
 	}
 
 	v.mu.RLock()
-	defer v.mu.RUnlock()
+	if !v.unlocked || len(v.masterKey) != masterKeyLen || v.doc == nil {
+		v.mu.RUnlock()
+		return nil, ErrVaultLocked
+	}
+	if !v.needsDiskReloadLocked() {
+		rec, ok := v.doc.Entries[key]
+		if !ok {
+			v.mu.RUnlock()
+			return nil, ErrSecretNotFound
+		}
+		plain, err := openRecord(v.masterKey, key, rec)
+		v.mu.RUnlock()
+		if err != nil {
+			return nil, ErrVaultCorrupted
+		}
+		return plain, nil
+	}
+	v.mu.RUnlock()
 
+	// Refresh snapshot safely under write mutex if another process updated vault.enc.
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	if !v.unlocked || len(v.masterKey) != masterKeyLen || v.doc == nil {
 		return nil, ErrVaultLocked
 	}
-
+	if v.needsDiskReloadLocked() {
+		if err := v.reloadFromDiskLocked(); err != nil {
+			return nil, err
+		}
+	}
 	rec, ok := v.doc.Entries[key]
 	if !ok {
 		return nil, ErrSecretNotFound
@@ -337,16 +397,34 @@ func (v *VaultStore) Delete(ctx context.Context, key string) error {
 	if !v.unlocked || len(v.masterKey) != masterKeyLen || v.doc == nil {
 		return ErrVaultLocked
 	}
-	if _, ok := v.doc.Entries[key]; !ok {
+
+	unlockFile, err := lockVaultSidecar(v.path, true)
+	if err != nil {
+		return err
+	}
+	defer unlockFile()
+
+	docDisk, _, err := readVaultFileWithInfo(v.path)
+	if err != nil {
+		return err
+	}
+	if err := v.verifyMasterKeyLocked(docDisk); err != nil {
+		return err
+	}
+
+	if _, ok := docDisk.Entries[key]; !ok {
+		v.doc = docDisk
+		v.updateStatLocked()
 		return ErrSecretNotFound
 	}
 
-	docCopy := cloneVaultDoc(v.doc)
+	docCopy := cloneVaultDoc(docDisk)
 	delete(docCopy.Entries, key)
 	if err := writeVaultFileAtomic(v.path, docCopy); err != nil {
 		return err
 	}
 	v.doc = docCopy
+	v.updateStatLocked()
 	return nil
 }
 
@@ -355,11 +433,16 @@ func (v *VaultStore) ListKeys(ctx context.Context, prefix string) ([]SecretMeta,
 		return nil, err
 	}
 
-	v.mu.RLock()
-	defer v.mu.RUnlock()
+	v.mu.Lock()
+	defer v.mu.Unlock()
 
 	if !v.unlocked || len(v.masterKey) != masterKeyLen || v.doc == nil {
 		return nil, ErrVaultLocked
+	}
+	if v.needsDiskReloadLocked() {
+		if err := v.reloadFromDiskLocked(); err != nil {
+			return nil, err
+		}
 	}
 
 	out := make([]SecretMeta, 0, len(v.doc.Entries))
@@ -390,12 +473,18 @@ func (v *VaultStore) RotateMasterKey(ctx context.Context, oldPassphrase, newPass
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	doc, err := readVaultFile(v.path)
+	unlockFile, err := lockVaultSidecar(v.path, true)
+	if err != nil {
+		return err
+	}
+	defer unlockFile()
+
+	doc, _, err := readVaultFileWithInfo(v.path)
 	if err != nil {
 		return err
 	}
 	oldSalt, err := base64.StdEncoding.DecodeString(doc.KDF.SaltB64)
-	if err != nil || len(oldSalt) < defaultSaltLen {
+	if err != nil || len(oldSalt) < defaultSaltLen || len(oldSalt) > maxSaltLen {
 		return ErrVaultCorrupted
 	}
 
@@ -463,6 +552,69 @@ func (v *VaultStore) RotateMasterKey(ctx context.Context, oldPassphrase, newPass
 	v.masterKey = newKey
 	v.doc = newDoc
 	v.unlocked = true
+	v.updateStatLocked()
+	return nil
+}
+
+func (v *VaultStore) clearUnlockedStateLocked() {
+	ZeroBytes(v.masterKey)
+	v.masterKey = nil
+	v.doc = nil
+	v.unlocked = false
+	v.lastMod = time.Time{}
+	v.lastSize = 0
+}
+
+func (v *VaultStore) updateStatLocked() {
+	if info, err := os.Stat(v.path); err == nil {
+		v.lastMod = info.ModTime()
+		v.lastSize = info.Size()
+	}
+}
+
+func (v *VaultStore) needsDiskReloadLocked() bool {
+	info, err := os.Stat(v.path)
+	if err != nil {
+		return true
+	}
+	return info.Size() != v.lastSize || !info.ModTime().Equal(v.lastMod)
+}
+
+func (v *VaultStore) reloadFromDiskLocked() error {
+	unlockFile, err := lockVaultSidecar(v.path, false)
+	if err != nil {
+		return err
+	}
+	defer unlockFile()
+
+	doc, info, err := readVaultFileWithInfo(v.path)
+	if err != nil {
+		if errors.Is(err, ErrVaultNotInitialized) {
+			v.clearUnlockedStateLocked()
+			return ErrVaultLocked
+		}
+		return err
+	}
+	if err := v.verifyMasterKeyLocked(doc); err != nil {
+		return err
+	}
+	v.doc = doc
+	v.lastMod = info.ModTime()
+	v.lastSize = info.Size()
+	return nil
+}
+
+func (v *VaultStore) verifyMasterKeyLocked(doc *vaultDocument) error {
+	plainCheck, err := openRecord(v.masterKey, keyCheckEntryName, doc.KeyCheck)
+	if err != nil {
+		v.clearUnlockedStateLocked()
+		return ErrVaultLocked
+	}
+	defer ZeroBytes(plainCheck)
+	if string(plainCheck) != keyCheckPlaintext {
+		v.clearUnlockedStateLocked()
+		return ErrVaultLocked
+	}
 	return nil
 }
 
@@ -521,29 +673,37 @@ func validateSecretKey(key string) error {
 	return nil
 }
 
-func readVaultFile(path string) (*vaultDocument, error) {
+func readVaultFileWithInfo(path string) (*vaultDocument, os.FileInfo, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, ErrVaultNotInitialized
+			return nil, nil, ErrVaultNotInitialized
 		}
-		return nil, fmt.Errorf("secrets: stat vault: %w", err)
+		return nil, nil, fmt.Errorf("secrets: stat vault: %w", err)
 	}
 	if info.IsDir() || info.Size() <= 0 || info.Size() > maxVaultFileBytes {
-		return nil, ErrVaultCorrupted
+		return nil, nil, ErrVaultCorrupted
 	}
 
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, ErrVaultNotInitialized
+			return nil, nil, ErrVaultNotInitialized
 		}
-		return nil, fmt.Errorf("secrets: read vault: %w", err)
+		return nil, nil, fmt.Errorf("secrets: read vault: %w", err)
+	}
+	if int64(len(raw)) > maxVaultFileBytes {
+		return nil, nil, ErrVaultCorrupted
 	}
 
 	var doc vaultDocument
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, ErrVaultCorrupted
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return nil, nil, ErrVaultCorrupted
+	}
+	if dec.More() {
+		return nil, nil, ErrVaultCorrupted
 	}
 	if doc.Version != vaultFormatVersion ||
 		doc.KDF.Algorithm != "argon2id" ||
@@ -551,12 +711,17 @@ func readVaultFile(path string) (*vaultDocument, error) {
 		doc.KDF.MemoryKiB < 8192 || doc.KDF.MemoryKiB > maxArgonMemoryKiB ||
 		doc.KDF.Threads < 1 || doc.KDF.Threads > maxArgonThreads ||
 		doc.KDF.KeyLen != masterKeyLen {
-		return nil, ErrVaultCorrupted
+		return nil, nil, ErrVaultCorrupted
 	}
 	if doc.Entries == nil {
 		doc.Entries = make(map[string]encryptedRecord)
 	}
-	return &doc, nil
+	for k := range doc.Entries {
+		if err := validateSecretKey(k); err != nil {
+			return nil, nil, ErrVaultCorrupted
+		}
+	}
+	return &doc, info, nil
 }
 
 func writeVaultFileAtomic(path string, doc *vaultDocument) error {
@@ -569,6 +734,7 @@ func writeVaultFileAtomic(path string, doc *vaultDocument) error {
 	if err != nil {
 		return fmt.Errorf("secrets: encode vault: %w", err)
 	}
+	defer ZeroBytes(payload)
 	payload = append(payload, '\n')
 
 	tmpFile, err := os.CreateTemp(dir, ".vault-*.tmp")
@@ -604,6 +770,7 @@ func writeVaultFileAtomic(path string, doc *vaultDocument) error {
 	if err := os.Chmod(path, 0o600); err != nil {
 		return fmt.Errorf("secrets: chmod vault file: %w", err)
 	}
+	syncDir(dir)
 	cleanup = false
 	return nil
 }

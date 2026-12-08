@@ -397,3 +397,43 @@ func TestLiveReadOnlySmokeOptional(t *testing.T) {
 		t.Fatal("expected non-empty plan label from live URnetwork API")
 	}
 }
+
+func TestRateLimitErrorCodeOnlyAndSOCKS5ConfigResult(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/network/proxies":
+			_, _ = w.Write([]byte(`{"clients":[{"client_id":"cid-socks","device_name":"pb-tag-socks","description":"socks [pb-tag-socks]","proxy_config_result":{"socks5_proxy_url":"socks5://u:p@198.51.100.10:1080"}}],"plan":{"pro":true,"pro_features_enforced":true}}`))
+		case "/network/clients":
+			_, _ = w.Write([]byte(`{"clients":[{"client_id":"cid-socks","device_name":"pb-tag-socks"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := urnetwork.NewClient(
+		urnetwork.WithBaseURL(srv.URL),
+		urnetwork.WithRateLimit(10, 1),
+	)
+	auth := provider.AuthMaterial{Track: provider.TrackHostedProxy, Secret: []byte("tok_1")}
+
+	start := time.Now()
+	proxies, err := client.ListHostedProxies(context.Background(), auth)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ListHostedProxies failed: %v", err)
+	}
+	// ListHostedProxies issues 2 GETs (/network/proxies + /network/clients); burst=1 + 10rps => >= ~80ms pacing.
+	if elapsed < 60*time.Millisecond {
+		t.Fatalf("expected rate limiter delay for 2nd request on burst=1 @ 10rps, elapsed=%v", elapsed)
+	}
+	if len(proxies) != 1 || proxies[0].Protocol != provider.ProtocolSOCKS5 || proxies[0].CorrelationTag != "pb-tag-socks" {
+		t.Fatalf("unexpected SOCKS5 proxy result: %+v", proxies)
+	}
+
+	// Code-only APIError on HTTP 200 must still be detected as provider app error.
+	if _, err := urnetwork.DecodeProxiesResponse([]byte(`{"error":{"code":"RATE_LIMIT_EXCEEDED"}}`)); err == nil {
+		t.Fatal("expected DecodeProxiesResponse error on code-only APIError")
+	}
+}

@@ -111,6 +111,9 @@ func TestWireGuardParseValidateAndRedactedExport(t *testing.T) {
 		cfg  string
 	}{
 		{"bad_privkey_len", "[Interface]\nPrivateKey = YWJj\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = " + pubKey + "\nEndpoint = 203.0.113.1:51820\nAllowedIPs = 0.0.0.0/0"},
+		{"all_zero_privkey", "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = " + pubKey + "\nEndpoint = 203.0.113.1:51820\nAllowedIPs = 0.0.0.0/0"},
+		{"duplicate_privkey", "[Interface]\nPrivateKey = " + privKey + "\nPrivateKey = " + privKey + "\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = " + pubKey + "\nEndpoint = 203.0.113.1:51820\nAllowedIPs = 0.0.0.0/0"},
+		{"unsupported_postup", "[Interface]\nPrivateKey = " + privKey + "\nPostUp = id\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = " + pubKey + "\nEndpoint = 203.0.113.1:51820\nAllowedIPs = 0.0.0.0/0"},
 		{"bad_cidr", "[Interface]\nPrivateKey = " + privKey + "\nAddress = not-a-cidr\n[Peer]\nPublicKey = " + pubKey + "\nEndpoint = 203.0.113.1:51820\nAllowedIPs = 0.0.0.0/0"},
 		{"bad_endpoint", "[Interface]\nPrivateKey = " + privKey + "\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = " + pubKey + "\nEndpoint = badendpoint\nAllowedIPs = 0.0.0.0/0"},
 	}
@@ -121,5 +124,21 @@ func TestWireGuardParseValidateAndRedactedExport(t *testing.T) {
 		}); err == nil {
 			t.Fatalf("%s: expected validation error", tc.name)
 		}
+	}
+
+	expNum, err := p.FormatRedactedExport("wg", map[string]any{
+		"interface_addresses": []any{"10.0.0.2/32"},
+		"mtu":                 json.Number("1380"),
+		"peers": []any{
+			map[string]any{
+				"public_key":           pubKey,
+				"endpoint":             "203.0.113.1:51820",
+				"allowed_ips":          []any{"0.0.0.0/0"},
+				"persistent_keepalive": json.Number("20"),
+			},
+		},
+	})
+	if err != nil || !strings.Contains(expNum, "MTU = 1380") || !strings.Contains(expNum, "PersistentKeepalive = 20") {
+		t.Fatalf("unexpected FormatRedactedExport with json.Number: %q err=%v", expNum, err)
 	}
 }

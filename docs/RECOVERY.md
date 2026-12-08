@@ -169,13 +169,15 @@ If Android LMK or a hard crash interrupts `proxybridge` while an API request is 
 
 ### 3.2 Reconcile Against Upstream Provider Truth
 
-1. **If `state = 'intent'`** (crash occurred *before* HTTP transmission):
-   - No remote API request was sent. Mark the orphaned journal row `aborted` and mark its `provisioning` proxy row `error` (or delete the unprovisioned stub), then re-run creation cleanly if still needed.
-2. **If `state = 'sent'`** (crash occurred *during or after* upstream `POST /network/auth-client`):
-   - Note the `correlation_tag` (`pb_...`). ProxyBridge sends this tag in URnetwork's `description` / `device_name` fields.
-   - Verify whether the remote client was actually created upstream using `proxybridge provider status --id <provider_id>` (checks `remote_client_count`) or inspecting clients in the URnetwork account dashboard for matching `<correlation_tag>`.
-   - **If the remote resource DOES exist upstream:** adopt or remove the orphaned upstream client via the URnetwork dashboard/API so you do not leak billed/quota slots, then finalize the local DB rows (`reconciled`/`active` if adopting `external_id`, or `aborted`/`deleted` if removed upstream).
-   - **If the remote resource DOES NOT exist upstream:** transition the local journal row to `aborted` and proxy row to `error` before attempting a new `proxybridge proxy create`.
+1. **Run automatic crash recovery first:**
+   ```sh
+   proxybridge --json reconcile --provider <provider_id>
+   ```
+   `reconcile` scans pending `'intent'` and `'sent'` journal rows against upstream provider listings using `correlation_tag`:
+   - **`state = 'intent'`** (crash *before* HTTP transmission): aborts unsent local intents cleanly (`aborted`/`error`) unless upstream already shows the matching `correlation_tag`.
+   - **`state = 'sent'`** (crash *during or after* upstream `POST /network/auth-client`): adopts matching upstream resources (`reconciled`/`active` with `external_id`) without issuing duplicate `POST` calls, or aborts missing ones (`aborted`/`error`).
+2. **Manual fallback / verification:**
+   - If the upstream provider lacks `correlation_tag` lookup or cannot be reached, inspect clients in the URnetwork dashboard for `<correlation_tag>` before removing orphaned upstream clients or running final checks:
 
 3. **Always run final health checks after manual DB recovery:**
    ```sh
@@ -226,7 +228,7 @@ Look for unexpected `proxy.create`, `proxy.delete`, `proxy.exec`, or `broker.ses
    proxybridge proxy delete --id <compromised_proxy_id>
    proxybridge proxy create --provider <new_provider_id> --type https --name rotated-exit
    ```
-5. Disable/remove the old `providers` entry or purge its old `vault.enc` record, and rotate the vault passphrase if host access was compromised (see [Security Architecture: Secret & Key Rotation Guidance](SECURITY.md#6-secret--key-rotation-guidance)).
+5. Disable/remove the old `providers` entry or purge its old `vault.enc` record, and rotate the vault master passphrase via `proxybridge vault rotate --passphrase-fd 3 --new-passphrase-fd 4` (requires out-of-band `proxybridge approval approve --id ...`) if host access may have been compromised (see [Security Architecture: Secret & Key Rotation Guidance](SECURITY.md#6-secret--key-rotation-guidance)).
 6. Confirm zero pending anomalies:
    ```sh
    proxybridge --json status

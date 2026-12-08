@@ -1,4 +1,218 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ProxyBridge</string>
+
+    <!-- Navigation & TopBar -->
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_providers">Providers</string>
+    <string name="nav_proxies">Proxies</string>
+    <string name="nav_diag_short">Diag</string>
+    <string name="nav_diagnostics">Diagnostics</string>
+    <string name="nav_approvals">Approvals</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_security_scope">Security &amp; Scope</string>
+
+    <!-- Common Actions & Handle Inspection -->
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_close">Close</string>
+    <string name="action_submit">Submit</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_copy_handle">Copy handle</string>
+    <string name="action_copied">Copied</string>
+    <string name="cd_handle_tap_inspect">Double tap to inspect and copy handle</string>
+    <string name="cd_dismiss_error">Dismiss error</string>
+    <string name="handle_details_title">Identifier details</string>
+    <string name="handle_non_secret_note">Opaque non-secret handle safe to share in support or logs.</string>
+
+    <!-- Security & Scope Dialog (verbatim Phase M6.1 scope note) -->
+    <string name="dialog_scope_title">Security &amp; Scope</string>
+    <string name="scope_note_heading">Scope Note (Phase M6.1)</string>
+    <string name="scope_note_body">Zero raw secrets cross Go-&gt;Kotlin. System-wide Android VpnService and per-app Split Tunneling are deferred to Phase M6.2.</string>
+
+    <!-- Biometric Challenges -->
+    <string name="dialog_biometric_approval_title">Biometric Approval Required</string>
+    <string name="action_confirm_biometrics">Confirm with Biometrics</string>
+    <string name="action_defer_approvals">Defer to Approvals</string>
+    <string name="label_action_scope_fmt">%1$s (%2$s)</string>
+    <string name="label_params_hash_fmt">params_hash: %1$s</string>
+    <string name="label_expires_at_fmt">Expires: %1$s</string>
+
+    <string name="bio_unlock_title">Unlock ProxyBridge Vault</string>
+    <string name="bio_unlock_subtitle">Confirm device biometric or screen lock to unwrap SecretStore master key</string>
+    <string name="bio_approve_title">Approve Operation</string>
+    <string name="bio_approve_subtitle">Confirm %1$s via biometrics or device credential</string>
+    <string name="bio_reject_title">Reject Operation</string>
+    <string name="bio_reject_subtitle">Confirm rejection of %1$s</string>
+    <string name="bio_confirm_action_title">Confirm %1$s</string>
+    <string name="bio_confirm_action_subtitle">Scope: %1$s • params_hash: %2$s</string>
+
+    <!-- Dashboard Screen -->
+    <string name="dash_empty_title">No local vault or state loaded</string>
+    <string name="dash_empty_helper">Refresh local state or initialize your encrypted vault to begin.</string>
+    <string name="dash_status_line_fmt">%1$s • Audit %2$s • %3$d pending</string>
+    <string name="dash_status_audit_intact">intact</string>
+    <string name="dash_status_audit_mismatch">mismatch</string>
+    <string name="dash_status_audit_unverified">unverified</string>
+    <string name="dash_vault_title">SecretStore Vault</string>
+    <string name="dash_vault_headline_unlocked">Unlocked — ready to manage providers</string>
+    <string name="dash_vault_headline_locked">Locked — unlock to manage providers</string>
+    <string name="dash_vault_headline_uninitialized">Not initialized — initialize to store credentials</string>
+    <string name="dash_vault_subtitle">AndroidKeyStore AES-256-GCM • Argon2id</string>
+    <string name="dash_vault_unlocked">Unlocked</string>
+    <string name="dash_vault_locked">Locked</string>
+    <string name="dash_vault_uninitialized">Not Initialized</string>
+    <string name="dash_vault_action_init">Initialize Vault</string>
+    <string name="dash_vault_action_unlock">Unlock with Biometrics</string>
+    <string name="dash_vault_action_lock">Lock Vault</string>
+    <string name="dash_kpi_providers">Providers</string>
+    <string name="dash_kpi_proxies">Proxies</string>
+    <string name="dash_kpi_journal">Journal</string>
+    <string name="dash_profile_caption_fmt">profile: %1$s</string>
+    <string name="dash_journal_clean">clean</string>
+    <string name="dash_journal_pending">pending</string>
+    <string name="dash_pending_section">Attention</string>
+    <string name="dash_pending_title_fmt">%1$d pending approval</string>
+    <string name="dash_pending_title_plural_fmt">%1$d pending approvals</string>
+    <string name="dash_pending_destructive_hint">Includes destructive action requiring out-of-band biometric confirmation.</string>
+    <string name="dash_pending_write_hint">Out-of-band biometric confirmation required before requested operations proceed.</string>
+    <string name="dash_pending_action">Review Approvals</string>
+    <string name="dash_audit_section">Integrity</string>
+    <string name="dash_audit_title">Tamper-Evident Audit Chain</string>
+    <string name="dash_audit_headline_valid">Chain intact</string>
+    <string name="dash_audit_headline_mismatch">Mismatch</string>
+    <string name="dash_audit_headline_unverified">Not verified yet</string>
+    <string name="dash_audit_verified">Valid</string>
+    <string name="dash_audit_tampered">Mismatch</string>
+    <string name="dash_audit_unverified">Unverified</string>
+    <string name="dash_audit_stats_fmt">%1$d entries • seq %2$d</string>
+    <string name="dash_audit_hash_label">last_entry_hash</string>
+    <string name="dash_audit_helper">Verify SHA-256 hash chaining across SQLite audit_log entries.</string>
+    <string name="dash_audit_action_verify">Verify Audit Chain</string>
+    <string name="dash_scope_caption">Phase M6.1 console • Local credential brokerage only; system-wide VpnService deferred.</string>
+
+    <!-- Providers Screen -->
+    <string name="prov_action_add">Add Provider</string>
+    <string name="prov_empty_title">No providers configured</string>
+    <string name="prov_empty_helper">Register URnetwork or a Standard/WireGuard backend to provision opaque proxy handles.</string>
+    <string name="prov_kind_urnetwork">URnetwork</string>
+    <string name="prov_kind_standard">Standard</string>
+    <string name="prov_kind_wireguard">WireGuard</string>
+    <string name="prov_sheet_title">Add Proxy Provider</string>
+    <string name="prov_field_name">Display Name</string>
+    <string name="prov_field_token">URnetwork API Key / JWT</string>
+    <string name="prov_validation_name">Display name is required.</string>
+    <string name="prov_validation_token">API key or JWT cannot be empty.</string>
+    <string name="prov_token_helper">Token is sealed in Go SecretVault and cleared from Kotlin memory immediately.</string>
+    <string name="prov_local_helper_fmt">Registers local %1$s provider; import endpoints or .conf profiles from Proxies tab.</string>
+    <string name="prov_id_label">provider_id</string>
+    <string name="prov_caps_heading">Capabilities</string>
+    <string name="prov_cap_https">HTTPS</string>
+    <string name="prov_cap_socks5">SOCKS5</string>
+    <string name="prov_cap_wg_profile">WG Profile</string>
+    <string name="prov_cap_wg_hosted">WG Tunnel Config</string>
+    <string name="prov_cap_http">HTTP</string>
+    <string name="prov_cap_import">Import</string>
+    <string name="prov_cap_redacted_export">Redacted Export</string>
+    <string name="prov_cap_proxy_create">Create</string>
+    <string name="prov_cap_proxy_delete">Delete</string>
+    <string name="prov_cap_client_list">Client List</string>
+    <string name="prov_cap_client_delete">Client Delete</string>
+    <string name="prov_cap_unique_exit">Unique Exit</string>
+    <string name="prov_cap_usage">Usage Read</string>
+    <string name="prov_cap_corr_tag">Correlation Tag</string>
+    <string name="prov_cap_operator_auth">Operator Auth</string>
+    <string name="prov_cap_more_fmt">+%1$d</string>
+    <string name="prov_cap_show_less">Show less</string>
+    <string name="cd_prov_cap_expand_fmt">Show %1$d more capabilities</string>
+    <string name="cd_show_secret">Show secret</string>
+    <string name="cd_hide_secret">Hide secret</string>
+
+    <!-- Proxies Screen -->
+    <string name="proxy_filter_all">All</string>
+    <string name="proxy_action_create_https">Create HTTPS</string>
+    <string name="proxy_action_import">Import Standard/WG</string>
+    <string name="proxy_action_test">Test</string>
+    <string name="proxy_action_request_delete">Request Delete</string>
+    <string name="cd_delete_proxy_fmt">Delete proxy %1$s</string>
+    <string name="proxy_empty_all_title">No active proxies</string>
+    <string name="proxy_empty_all_helper">Create an HTTPS proxy or import a Standard or WireGuard profile.</string>
+    <string name="proxy_empty_filtered_title">No matching proxies</string>
+    <string name="proxy_empty_filtered_helper">Switch the provider filter above to view proxies from other providers.</string>
+    <string name="proxy_empty_action_show_all">Show All</string>
+    <string name="proxy_last_test_heading">Last Proxy Test</string>
+    <string name="proxy_reachable">Reachable</string>
+    <string name="proxy_unreachable">Unreachable</string>
+    <string name="proxy_latency_label">Latency</string>
+    <string name="proxy_latency_ms_fmt">%1$d ms</string>
+    <string name="proxy_exit_ip_label">Exit IP</string>
+    <string name="proxy_id_label">proxy_id</string>
+    <string name="proxy_tag_label">tag</string>
+    <string name="proxy_location_fmt">Location: %1$s</string>
+    <string name="proxy_delete_dialog_title">Delete Proxy</string>
+    <string name="proxy_delete_consequence_fmt">Request destructive deletion of %1$s? Creates a pending approval; nothing is deleted until you confirm with biometrics.</string>
+    <string name="proxy_create_dialog_title">Create HTTPS Proxy</string>
+    <string name="proxy_field_label">Label</string>
+    <string name="proxy_field_location">Location Code (optional)</string>
+    <string name="proxy_field_unique_exit">Unique Exit (Pro plan)</string>
+    <string name="proxy_action_create">Create</string>
+    <string name="proxy_import_dialog_title">Import Proxy or WireGuard</string>
+    <string name="proxy_field_wg_conf">WireGuard .conf contents</string>
+    <string name="proxy_field_std_url">Proxy URL (https://user:pass@host:port)</string>
+    <string name="proxy_import_secret_note">Input stays masked by default and is cleared from memory on submit or close.</string>
+    <string name="proxy_import_provider_chip_fmt">%1$s (%2$s)</string>
+    <string name="proxy_action_import_confirm">Import</string>
+    <string name="proxy_not_available">n/a</string>
+
+    <!-- Diagnostics Screen -->
+    <string name="diag_target_label">Target</string>
+    <string name="diag_target_direct">Direct</string>
+    <string name="diag_target_proxy">Proxy</string>
+    <string name="diag_proxy_picker_label_fmt">Proxy target (%1$d available)</string>
+    <string name="diag_proxy_option_fmt">%1$s (%2$s • %3$s)</string>
+    <string name="diag_no_proxy_available">No HTTP/HTTPS/SOCKS5 proxy available yet.</string>
+    <string name="diag_samples_label">Samples</string>
+    <string name="diag_samples_opt_fmt">%1$d</string>
+    <string name="diag_compare_direct">Compare direct vs proxied exit IP</string>
+    <string name="diag_action_run_direct">Run Direct Check</string>
+    <string name="diag_action_run_proxy">Run Proxy Check</string>
+    <string name="diag_latest_title_fmt">Latest Run • %1$s</string>
+    <string name="diag_stat_avg">Avg latency</string>
+    <string name="diag_stat_rate">Success rate</string>
+    <string name="diag_stat_exit">Exit IP</string>
+    <string name="diag_stat_direct">Direct IP</string>
+    <string name="diag_diff_isolated">Exit isolated</string>
+    <string name="diag_diff_same">Matches direct</string>
+    <string name="diag_details_show">Details</string>
+    <string name="diag_details_hide">Hide details</string>
+    <string name="diag_run_id_label">run_id</string>
+    <string name="diag_latency_fmt">min %1$d ms • avg %2$d ms • max %3$d ms • jitter %4$d ms</string>
+    <string name="diag_samples_rate_fmt">samples: %1$d/%2$d (%3$d%%)</string>
+    <string name="diag_dns_ok">DNS OK</string>
+    <string name="diag_dns_failed">DNS Error</string>
+    <string name="diag_dns_details_fmt">%1$s (%2$d ms): %3$s</string>
+    <string name="diag_history_heading">Recent History</string>
+    <string name="diag_history_summary_fmt">%1$s • %2$d ms • %3$d%%</string>
+    <string name="diag_history_details_fmt">target: %1$s • exit: %2$s</string>
+    <string name="diag_empty_title">No diagnostics runs yet</string>
+    <string name="diag_empty_helper">Run a Direct or Proxy check above to inspect latency, exit IP, and DNS health.</string>
+
+    <!-- Approvals Screen -->
+    <string name="appr_filter_pending_fmt">Pending (%1$d)</string>
+    <string name="appr_filter_all_fmt">All (%1$d)</string>
+    <string name="appr_empty_pending_title">No pending approvals.</string>
+    <string name="appr_empty_pending_helper">Sensitive write and destructive requests awaiting biometric confirmation appear here.</string>
+    <string name="appr_empty_all_title">No approval history recorded.</string>
+    <string name="appr_empty_all_helper">Approved, denied, and expired out-of-band requests will be listed here.</string>
+    <string name="appr_empty_action_show_all">Show All</string>
+    <string name="appr_id_label">approval_id</string>
+    <string name="appr_hash_label">params_hash</string>
+    <string name="appr_target_fmt">Target: %1$s</string>
+    <string name="appr_requester_fmt">Requested by: %1$s</string>
+    <string name="appr_expires_fmt">Expires: %1$s</string>
+    <string name="appr_action_approve">Approve</string>
+    <string name="appr_action_deny">Reject</string>
+    <string name="appr_scope_destructive">Destructive</string>
+    <string name="appr_scope_write">Write</string>
 </resources>

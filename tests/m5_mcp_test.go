@@ -262,8 +262,11 @@ func TestM5MCPServerApprovalsBrokerSessionsAndCanary(t *testing.T) {
 	}))
 	defer urAPISrv.Close()
 
-	binPath := filepath.Join(dir, "proxybridge-m5-test")
-	buildCmd := exec.Command("go", "build", "-o", binPath, "./cmd/proxybridge")
+	requireUnixPassFD(t)
+	binPath := filepath.Join(dir, testBinaryName("proxybridge-m5-test"))
+	// testloopback compiles in the loopback-egress escape hatch for local httptest targets;
+	// released binaries never contain it.
+	buildCmd := exec.Command("go", "build", "-tags", "testloopback", "-o", binPath, "./cmd/proxybridge")
 	buildCmd.Dir = ".."
 	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
@@ -303,8 +306,12 @@ func TestM5MCPServerApprovalsBrokerSessionsAndCanary(t *testing.T) {
 		return code, outBuf.String(), errBuf.String()
 	}
 
-	// Onboard URnetwork provider via CLI first.
-	code, out, errStr := runCLI(canaryAPIKey+"\n", "provider", "add", "urnetwork", "--name", "ur-m5", "--token-stdin", "--json")
+	runCLIStdin := func(stdinText string) func(...string) (int, string, string) {
+		return func(args ...string) (int, string, string) { return runCLI(stdinText, args...) }
+	}
+
+	// Onboard URnetwork provider via CLI first (approved out-of-band).
+	code, out, errStr := runWithApproval(t, "provider add", runCLIStdin(canaryAPIKey+"\n"), "provider", "add", "urnetwork", "--name", "ur-m5", "--token-stdin", "--json")
 	if code != 0 {
 		t.Fatalf("provider add failed (code=%d): out=%s err=%s", code, out, errStr)
 	}
@@ -401,7 +408,7 @@ func TestM5MCPServerApprovalsBrokerSessionsAndCanary(t *testing.T) {
 		t.Fatalf("expected single-use replay rejection, got %+v", scReplay)
 	}
 
-	// 4. proxy.test + diag.check + diag.history via MCP
+	// 4. proxy.test + diag.check + diag.history via MCP (test build only enables loopback).
 	if scTest, isErr := client.callTool("proxy.test", map[string]any{
 		"proxy_id":  proxyID,
 		"check_url": targetSrv.URL + "/ip",

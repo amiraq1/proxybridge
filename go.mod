@@ -2,13 +2,12 @@ module proxybridge
 
 go 1.26.0
 
-// Phase M0 baseline module definition (no M1+ Go runtime code yet).
-// Pure Go build target: CGO_ENABLED=0
-//
-// Planned M1+ direct dependencies (to be resolved via `go get` / `go mod tidy`):
+// Pure-Go build target: CGO_ENABLED=0
+// Direct runtime dependencies:
 //   - github.com/spf13/cobra (single-binary CLI & subcommands)
 //   - modernc.org/sqlite (pure-Go SQLite driver; mattn/go-sqlite3 is prohibited)
 //   - golang.org/x/crypto (Argon2id + XChaCha20-Poly1305 local SecretStore vault)
+//   - golang.org/x/net & golang.org/x/term (proxy / TTY secret prompts)
 
 require (
 	github.com/spf13/cobra v1.10.2
