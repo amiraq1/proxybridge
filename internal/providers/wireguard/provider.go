@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -115,6 +116,8 @@ type peerConfig struct {
 	HasKeepalive        bool
 }
 
+const maxWGConfigBytes = 256 << 10 // 256 KiB cap
+
 // ImportResource parses and validates an INI-style WireGuard .conf file,
 // stripping PrivateKey and PresharedKey into Credential while emitting ONLY
 // non-secret metadata into SafeMetadata.
@@ -128,8 +131,12 @@ func (p *Provider) ImportResource(ctx context.Context, spec provider.ImportSpec)
 	if len(bytes.TrimSpace(spec.Payload)) == 0 {
 		return provider.ImportedResource{}, pberrors.NewValidation("wireguard config cannot be empty", nil)
 	}
+	if len(spec.Payload) > maxWGConfigBytes {
+		return provider.ImportedResource{}, pberrors.NewValidation("wireguard config exceeds maximum 256 KiB size", nil)
+	}
 
 	scanner := bufio.NewScanner(bytes.NewReader(spec.Payload))
+	scanner.Buffer(make([]byte, 4096), maxWGConfigBytes)
 	section := ""
 	interfaceSeen := false
 
@@ -204,6 +211,9 @@ func (p *Provider) ImportResource(ctx context.Context, spec provider.ImportSpec)
 		case "interface":
 			switch key {
 			case "privatekey":
+				if privKey != "" {
+					return provider.ImportedResource{}, pberrors.NewValidation("duplicate Interface.PrivateKey not allowed", nil)
+				}
 				if err := validateWGKey(val); err != nil {
 					return provider.ImportedResource{}, pberrors.NewValidation("invalid Interface.PrivateKey", err)
 				}
@@ -221,25 +231,41 @@ func (p *Provider) ImportResource(ctx context.Context, spec provider.ImportSpec)
 				}
 				dnsServers = append(dnsServers, parsed...)
 			case "mtu":
+				if mtu != 0 {
+					return provider.ImportedResource{}, pberrors.NewValidation("duplicate Interface.MTU not allowed", nil)
+				}
 				m, err := strconv.Atoi(val)
 				if err != nil || m < 576 || m > 9000 {
 					return provider.ImportedResource{}, pberrors.NewValidation("Interface.MTU must be between 576 and 9000", err)
 				}
 				mtu = m
+			case "postup", "preup", "postdown", "predown", "saveconfig":
+				return provider.ImportedResource{}, pberrors.NewValidation(fmt.Sprintf("unsupported wireguard directive %q at line %d", key, lineNum), nil)
+			default:
+				return provider.ImportedResource{}, pberrors.NewValidation(fmt.Sprintf("unknown Interface key %q at line %d", key, lineNum), nil)
 			}
 		case "peer":
 			switch key {
 			case "publickey":
+				if curPeer.PublicKey != "" {
+					return provider.ImportedResource{}, pberrors.NewValidation("duplicate Peer.PublicKey not allowed", nil)
+				}
 				if err := validateWGKey(val); err != nil {
 					return provider.ImportedResource{}, pberrors.NewValidation("invalid Peer.PublicKey", err)
 				}
 				curPeer.PublicKey = val
 			case "presharedkey":
+				if curPeer.PresharedKey != "" {
+					return provider.ImportedResource{}, pberrors.NewValidation("duplicate Peer.PresharedKey not allowed", nil)
+				}
 				if err := validateWGKey(val); err != nil {
 					return provider.ImportedResource{}, pberrors.NewValidation("invalid Peer.PresharedKey", err)
 				}
 				curPeer.PresharedKey = val
 			case "endpoint":
+				if curPeer.Endpoint != "" {
+					return provider.ImportedResource{}, pberrors.NewValidation("duplicate Peer.Endpoint not allowed", nil)
+				}
 				cleanEP, err := validateEndpoint(val)
 				if err != nil {
 					return provider.ImportedResource{}, pberrors.NewValidation("invalid Peer.Endpoint", err)
@@ -252,12 +278,17 @@ func (p *Provider) ImportResource(ctx context.Context, spec provider.ImportSpec)
 				}
 				curPeer.AllowedIPs = append(curPeer.AllowedIPs, parsed...)
 			case "persistentkeepalive":
+				if curPeer.HasKeepalive {
+					return provider.ImportedResource{}, pberrors.NewValidation("duplicate Peer.PersistentKeepalive not allowed", nil)
+				}
 				ka, err := strconv.Atoi(val)
 				if err != nil || ka < 0 || ka > 65535 {
 					return provider.ImportedResource{}, pberrors.NewValidation("invalid Peer.PersistentKeepalive", err)
 				}
 				curPeer.PersistentKeepalive = ka
 				curPeer.HasKeepalive = true
+			default:
+				return provider.ImportedResource{}, pberrors.NewValidation(fmt.Sprintf("unknown Peer key %q at line %d", key, lineNum), nil)
 			}
 		default:
 			return provider.ImportedResource{}, pberrors.NewValidation(fmt.Sprintf("key outside [Interface]/[Peer] at line %d", lineNum), nil)
@@ -406,6 +437,10 @@ func validateWGKey(b64 string) error {
 	if len(raw) != 32 {
 		return fmt.Errorf("expected 32-byte key, got %d bytes", len(raw))
 	}
+	var zero [32]byte
+	if subtle.ConstantTimeCompare(raw, zero[:]) == 1 {
+		return errors.New("all-zero key is invalid")
+	}
 	return nil
 }
 
@@ -446,7 +481,7 @@ func parseDNSList(val string) ([]string, error) {
 			continue
 		}
 		clean := policy.SanitizeProviderText(trimmed)
-		if clean == "" || strings.ContainsAny(clean, " \t/\\") {
+		if !isValidWGHost(clean) {
 			return nil, errors.New("invalid DNS entry")
 		}
 		out = append(out, clean)
@@ -460,7 +495,7 @@ func validateEndpoint(raw string) (string, error) {
 		return "", err
 	}
 	host = policy.SanitizeProviderText(strings.TrimSpace(host))
-	if host == "" || strings.ContainsAny(host, " \t/\\") {
+	if !isValidWGHost(host) {
 		return "", errors.New("invalid endpoint host")
 	}
 	port, err := strconv.Atoi(portStr)
@@ -468,6 +503,29 @@ func validateEndpoint(raw string) (string, error) {
 		return "", errors.New("invalid endpoint port")
 	}
 	return net.JoinHostPort(host, strconv.Itoa(port)), nil
+}
+
+func isValidWGHost(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	if strings.ContainsAny(host, " \t\r\n/\\?#@[]") {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	trimmed := strings.TrimSuffix(host, ".")
+	if trimmed == "" || strings.HasPrefix(trimmed, ".") || strings.Contains(trimmed, "..") {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
 }
 
 func toStringSlice(v any) []string {
@@ -491,9 +549,14 @@ func toInt(v any) int {
 	switch n := v.(type) {
 	case int:
 		return n
+	case int64:
+		return int(n)
 	case float64:
 		return int(n)
-	default:
-		return 0
+	case json.Number:
+		if iv, err := n.Int64(); err == nil {
+			return int(iv)
+		}
 	}
+	return 0
 }

@@ -2,6 +2,7 @@ package standard_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -78,5 +79,26 @@ func TestStandardProviderImportAndRedactedExport(t *testing.T) {
 		Payload: []byte("http://198.51.100.25"),
 	}); err == nil {
 		t.Fatal("expected missing port validation error")
+	}
+
+	// Reject query/fragment/path smuggling and control characters in host.
+	for _, bad := range []string{
+		"http://198.51.100.25:8080/admin",
+		"http://198.51.100.25:8080?x=1",
+		"http://198.51.100.25:8080#frag",
+	} {
+		if _, err := p.ImportResource(ctx, provider.ImportSpec{Payload: []byte(bad)}); err == nil {
+			t.Fatalf("expected URL validation failure for %q", bad)
+		}
+	}
+
+	// FormatRedactedExport handles json.Number port properly.
+	exp, err := p.FormatRedactedExport("lbl", map[string]any{
+		"scheme": "https",
+		"host":   "198.51.100.25",
+		"port":   json.Number("8443"),
+	})
+	if err != nil || exp != "https://198.51.100.25:8443" {
+		t.Fatalf("unexpected FormatRedactedExport with json.Number: %q err=%v", exp, err)
 	}
 }

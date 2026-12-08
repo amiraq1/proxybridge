@@ -2,8 +2,10 @@ package standard
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -144,8 +146,15 @@ func (p *Provider) ImportResource(ctx context.Context, spec provider.ImportSpec)
 		return provider.ImportedResource{}, pberrors.NewValidation("proxy URL scheme does not match --type", nil)
 	}
 
+	if u.RawQuery != "" || u.Fragment != "" {
+		return provider.ImportedResource{}, pberrors.NewValidation("proxy URL must not contain query or fragment", nil)
+	}
+	if u.Path != "" && u.Path != "/" {
+		return provider.ImportedResource{}, pberrors.NewValidation("proxy URL must not contain a path", nil)
+	}
+
 	host := policy.SanitizeProviderText(strings.TrimSpace(u.Hostname()))
-	if host == "" || strings.ContainsAny(host, " \t/\\") {
+	if !isValidProxyHost(host) {
 		return provider.ImportedResource{}, pberrors.NewValidation("proxy URL missing valid host", nil)
 	}
 	portStr := u.Port()
@@ -209,11 +218,17 @@ func (p *Provider) FormatRedactedExport(_ string, metadata map[string]any) (stri
 	switch v := metadata["port"].(type) {
 	case int:
 		portNum = v
+	case int64:
+		portNum = int(v)
 	case float64:
 		portNum = int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			portNum = int(n)
+		}
 	}
 	authConfigured, _ := metadata["auth_configured"].(bool)
-	if scheme == "" || host == "" || portNum <= 0 {
+	if scheme == "" || !isValidProxyHost(host) || portNum <= 0 || portNum > 65535 {
 		return "", pberrors.NewValidation("standard proxy metadata incomplete", nil)
 	}
 	hostPort := net.JoinHostPort(host, strconv.Itoa(portNum))
@@ -221,4 +236,27 @@ func (p *Provider) FormatRedactedExport(_ string, metadata map[string]any) (stri
 		return fmt.Sprintf("%s://[REDACTED]:[REDACTED]@%s", scheme, hostPort), nil
 	}
 	return fmt.Sprintf("%s://%s", scheme, hostPort), nil
+}
+
+func isValidProxyHost(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	if strings.ContainsAny(host, " \t\r\n/\\?#@[]") {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	trimmed := strings.TrimSuffix(host, ".")
+	if trimmed == "" || strings.HasPrefix(trimmed, ".") || strings.Contains(trimmed, "..") {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
 }
