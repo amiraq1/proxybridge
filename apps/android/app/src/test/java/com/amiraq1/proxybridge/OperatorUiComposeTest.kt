@@ -12,8 +12,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -130,10 +132,17 @@ class OperatorUiComposeTest {
         }
 
         composeTestRule.onNodeWithText("Proxy").performClick()
-        composeTestRule.onNodeWithText("Proxy target (5 available)").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("diag_proxy_picker").performClick()
-        composeTestRule.onNodeWithText("Node-5 (HTTPS • px_0195a…0005)").performClick()
-        composeTestRule.onNodeWithText("Run Proxy Check").performScrollTo().performClick()
+        try {
+            composeTestRule.onNodeWithText("Proxy target (5 available)").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("diag_proxy_picker").performClick()
+            composeTestRule.onNodeWithText("Node-5 (HTTPS • px_0195a…0005)").performClick()
+            composeTestRule.onNodeWithText("Run Proxy Check").performScrollTo().performClick()
+        } catch (e: AssertionError) {
+            throw AssertionError(
+                "${e.message}\n--- SEMANTICS TREE ---\n${composeTestRule.onRoot(useUnmergedTree = true).printToString()}",
+                e
+            )
+        }
         assertEquals("px_0195a8f29b410005", ranProxyId)
     }
 
