@@ -174,6 +174,12 @@ func OpenSQLite(ctx context.Context, path string) (*SQLiteStore, error) {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("storage: create db dir: %w", err)
 		}
+		if f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+			_ = f.Close()
+		} else {
+			return nil, fmt.Errorf("storage: create db file: %w", err)
+		}
+		_ = os.Chmod(path, 0o600)
 	}
 
 	db, err := sql.Open("sqlite", path)
@@ -181,6 +187,8 @@ func OpenSQLite(ctx context.Context, path string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("storage: open sqlite: %w", err)
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
 
 	pragmas := []string{
 		`PRAGMA foreign_keys = ON;`,
@@ -206,7 +214,7 @@ func OpenSQLite(ctx context.Context, path string) (*SQLiteStore, error) {
 	}
 
 	if !isMemory {
-		_ = os.Chmod(path, 0o600)
+		enforceDBPermissions(path)
 	}
 
 	return &SQLiteStore{
@@ -216,12 +224,30 @@ func OpenSQLite(ctx context.Context, path string) (*SQLiteStore, error) {
 	}, nil
 }
 
-// Close closes the underlying SQLite connection.
+// Close checkpoints the WAL (best-effort), closes the underlying SQLite connection,
+// and ensures 0600 permissions on database files.
 func (s *SQLiteStore) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	return s.db.Close()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.path != ":memory:" && !strings.HasPrefix(s.path, "file::memory:") {
+		_, _ = s.db.ExecContext(context.Background(), `PRAGMA wal_checkpoint(TRUNCATE);`)
+	}
+	err := s.db.Close()
+	if s.path != ":memory:" && !strings.HasPrefix(s.path, "file::memory:") {
+		enforceDBPermissions(s.path)
+	}
+	return err
+}
+
+func enforceDBPermissions(dbPath string) {
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if _, err := os.Stat(p); err == nil {
+			_ = os.Chmod(p, 0o600)
+		}
+	}
 }
 
 // DB exposes the underlying sql.DB for verification and tests.
@@ -578,6 +604,8 @@ func (s *SQLiteStore) SaveDiagnosticsRun(ctx context.Context, rec core.Diagnosti
 func (s *SQLiteStore) ListDiagnosticsRuns(ctx context.Context, proxyID string, limit int) ([]core.DiagnosticsRunRecord, error) {
 	if limit <= 0 {
 		limit = 20
+	} else if limit > 200 {
+		limit = 200
 	}
 	query := `
 		SELECT id, proxy_id, mode, status, latency_avg_ms, success_rate, exit_ip, error_summary, created_at
@@ -832,11 +860,12 @@ func (s *SQLiteStore) GetApproval(ctx context.Context, approvalID string) (*core
 }
 
 func (s *SQLiteStore) UpdateApprovalDecision(ctx context.Context, approvalID, status, note string, decidedAt time.Time) error {
+	decidedStr := formatTS(decidedAt)
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE approvals
 		SET status = ?, decided_at = ?, decision_note = ?
-		WHERE approval_id = ? AND status = 'pending'
-	`, status, formatTS(decidedAt), note, approvalID)
+		WHERE approval_id = ? AND status = 'pending' AND expires_at > ?
+	`, status, decidedStr, note, approvalID, decidedStr)
 	if err != nil {
 		return err
 	}
@@ -845,7 +874,7 @@ func (s *SQLiteStore) UpdateApprovalDecision(ctx context.Context, approvalID, st
 		return err
 	}
 	if n == 0 {
-		return pberrors.NewApprovalInvalid("approval is no longer pending")
+		return pberrors.NewApprovalInvalid("approval is no longer pending or expired")
 	}
 	return nil
 }
@@ -885,17 +914,25 @@ func (s *SQLiteStore) AppendAuditRecord(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return core.AuditRecord{}, err
 	}
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE;`); err != nil {
+		return core.AuditRecord{}, err
+	}
+	committed := false
 	defer func() {
-		_ = tx.Rollback()
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), `ROLLBACK;`)
+		}
 	}()
 
 	var lastSeq int64
 	prevHash := strings.Repeat("0", 64)
-	err = tx.QueryRowContext(ctx, `SELECT seq, entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1`).Scan(&lastSeq, &prevHash)
+	err = conn.QueryRowContext(ctx, `SELECT seq, entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1`).Scan(&lastSeq, &prevHash)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return core.AuditRecord{}, err
 	}
@@ -907,12 +944,15 @@ func (s *SQLiteStore) AppendAuditRecord(
 	}
 	norm.Timestamp = norm.Timestamp.UTC()
 	tsStr := formatTS(norm.Timestamp)
-	parsedTS, _ := parseTS(tsStr)
+	parsedTS, pErr := parseTS(tsStr)
+	if pErr != nil {
+		return core.AuditRecord{}, pErr
+	}
 	norm.Timestamp = parsedTS
 
 	entryHash := hashFn(nextSeq, prevHash, norm)
 
-	_, err = tx.ExecContext(ctx, `
+	_, err = conn.ExecContext(ctx, `
 		INSERT INTO audit_log (
 			seq, event_id, timestamp, actor, command, scope, action,
 			target_id, approval_id, outcome, details_json, prev_hash, entry_hash
@@ -923,9 +963,10 @@ func (s *SQLiteStore) AppendAuditRecord(
 		return core.AuditRecord{}, err
 	}
 
-	if err := tx.Commit(); err != nil {
+	if _, err := conn.ExecContext(ctx, `COMMIT;`); err != nil {
 		return core.AuditRecord{}, err
 	}
+	committed = true
 
 	return core.AuditRecord{
 		Seq:        nextSeq,
@@ -933,6 +974,29 @@ func (s *SQLiteStore) AppendAuditRecord(
 		PrevHash:   prevHash,
 		EntryHash:  entryHash,
 	}, nil
+}
+
+// StreamAuditRecords iterates audit_log rows in seq ASC order with O(1) memory overhead.
+func (s *SQLiteStore) StreamAuditRecords(ctx context.Context, fn func(core.AuditRecord) error) error {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT seq, event_id, timestamp, actor, command, scope, action,
+		       target_id, approval_id, outcome, details_json, prev_hash, entry_hash
+		FROM audit_log ORDER BY seq ASC
+	`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r, err := scanAuditRow(rows)
+		if err != nil {
+			return err
+		}
+		if err := fn(r); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 func (s *SQLiteStore) ListAllAuditRecords(ctx context.Context) ([]core.AuditRecord, error) {
@@ -1040,19 +1104,31 @@ func scanJournal(row rowScanner) (core.JournalEntry, error) {
 	return e, nil
 }
 
+func scanAuditRow(row rowScanner) (core.AuditRecord, error) {
+	var r core.AuditRecord
+	var tsStr, scopeStr string
+	if err := row.Scan(
+		&r.Seq, &r.EventID, &tsStr, &r.Actor, &r.Command, &scopeStr, &r.Action,
+		&r.TargetID, &r.ApprovalID, &r.Outcome, &r.DetailsJSON, &r.PrevHash, &r.EntryHash,
+	); err != nil {
+		return core.AuditRecord{}, err
+	}
+	r.Scope = contracts.Scope(scopeStr)
+	ts, err := parseTS(tsStr)
+	if err != nil {
+		return core.AuditRecord{}, fmt.Errorf("storage: corrupt audit timestamp at seq %d: %w", r.Seq, err)
+	}
+	r.Timestamp = ts
+	return r, nil
+}
+
 func scanAuditRows(rows *sql.Rows) ([]core.AuditRecord, error) {
 	var out []core.AuditRecord
 	for rows.Next() {
-		var r core.AuditRecord
-		var tsStr, scopeStr string
-		if err := rows.Scan(
-			&r.Seq, &r.EventID, &tsStr, &r.Actor, &r.Command, &scopeStr, &r.Action,
-			&r.TargetID, &r.ApprovalID, &r.Outcome, &r.DetailsJSON, &r.PrevHash, &r.EntryHash,
-		); err != nil {
+		r, err := scanAuditRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		r.Scope = contracts.Scope(scopeStr)
-		r.Timestamp, _ = parseTS(tsStr)
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -1075,22 +1151,32 @@ func migrateProxiesProtocolCheck(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	if strings.Contains(createSQL, "'http'") {
+	if strings.Contains(createSQL, "('http', 'https'") {
 		return nil
 	}
 
-	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = OFF;`); err != nil {
-		return err
-	}
-	defer func() {
-		_, _ = db.ExecContext(ctx, `PRAGMA foreign_keys = ON;`)
-	}()
-
-	tx, err := db.BeginTx(ctx, nil)
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF;`); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.Background(), `PRAGMA foreign_keys = ON;`)
+	}()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE;`); err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), `ROLLBACK;`)
+		}
+	}()
 
 	stmts := []string{
 		`CREATE TABLE proxies_new (
@@ -1116,9 +1202,13 @@ func migrateProxiesProtocolCheck(ctx context.Context, db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_proxies_external_id ON proxies(provider_id, external_id);`,
 	}
 	for _, stmt := range stmts {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if _, err := conn.ExecContext(ctx, `COMMIT;`); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }

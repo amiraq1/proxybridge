@@ -220,6 +220,7 @@ type Repository interface {
 	GetActiveProfile(ctx context.Context) (*ProfileRecord, error)
 	SaveProfile(ctx context.Context, rec ProfileRecord) error
 
+	GetApproval(ctx context.Context, approvalID string) (*ApprovalRecord, error)
 	ListApprovals(ctx context.Context, status string) ([]ApprovalRecord, error)
 	CountPendingApprovals(ctx context.Context, now time.Time) (int, error)
 
@@ -272,9 +273,24 @@ type ProxyTester interface {
 	TestConnectivity(ctx context.Context, cred provider.ResolvedCredential, checkURL string) (ConnectivityReport, error)
 }
 
+// EgressCIDRProxyTester is optionally implemented by ProxyTester to apply profile allowed_egress_cidrs.
+type EgressCIDRProxyTester interface {
+	WithTesterAllowedCIDRs(cidrs []string) ProxyTester
+}
+
 // ProxyBroker executes a command through an authenticated local forwarder.
 type ProxyBroker interface {
 	ExecWithProxy(ctx context.Context, cred provider.ResolvedCredential, cmdName string, args []string, stdout, stderr io.Writer) (int, error)
+}
+
+// EgressCIDRProxyBroker is optionally implemented by ProxyBroker to apply profile allowed_egress_cidrs.
+type EgressCIDRProxyBroker interface {
+	WithBrokerAllowedCIDRs(cidrs []string) ProxyBroker
+}
+
+// EgressCIDRDiagnosticsRunner is optionally implemented by DiagnosticsRunner to apply profile allowed_egress_cidrs.
+type EgressCIDRDiagnosticsRunner interface {
+	WithRunnerAllowedCIDRs(cidrs []string) DiagnosticsRunner
 }
 
 // BrokerSessionMeta identifies an active ephemeral forwarder session and its owner.
@@ -290,6 +306,11 @@ type SessionBroker interface {
 	OpenSession(ctx context.Context, proxyID, ownerActor string, cred provider.ResolvedCredential, ttl time.Duration) (contracts.BrokerSessionInfo, error)
 	LookupOwner(sessionID string) (BrokerSessionMeta, bool)
 	CloseSession(sessionID string) (contracts.BrokerSessionInfo, error)
+}
+
+// EgressCIDRSessionBroker is optionally implemented by SessionBroker to apply profile allowed_egress_cidrs.
+type EgressCIDRSessionBroker interface {
+	SetAllowedCIDRStrings(cidrs []string)
 }
 
 // Sanitizer defines the port for scrubbing untrusted provider strings.
