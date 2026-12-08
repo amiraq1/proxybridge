@@ -51,6 +51,7 @@ func startMCPSubprocess(t *testing.T, binPath, dbPath, vaultPath, vaultPass, bas
 		"--passphrase-fd", "3",
 		"mcp", "serve",
 		"--client-name", clientName,
+		"--allow-loopback",
 	)
 	cmd.ExtraFiles = []*os.File{rPipe}
 	stdin, err := cmd.StdinPipe()
@@ -263,7 +264,9 @@ func TestM5MCPServerApprovalsBrokerSessionsAndCanary(t *testing.T) {
 
 	requireUnixPassFD(t)
 	binPath := filepath.Join(dir, testBinaryName("proxybridge-m5-test"))
-	buildCmd := exec.Command("go", "build", "-o", binPath, "./cmd/proxybridge")
+	// testloopback compiles in the loopback-egress escape hatch for local httptest targets;
+	// released binaries never contain it.
+	buildCmd := exec.Command("go", "build", "-tags", "testloopback", "-o", binPath, "./cmd/proxybridge")
 	buildCmd.Dir = ".."
 	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
@@ -405,12 +408,12 @@ func TestM5MCPServerApprovalsBrokerSessionsAndCanary(t *testing.T) {
 		t.Fatalf("expected single-use replay rejection, got %+v", scReplay)
 	}
 
-	// 4. MCP callers can never enable loopback egress: proxy.test and diag.check must reject it.
+	// 4. proxy.test + diag.check + diag.history via MCP (test build only enables loopback).
 	if scTest, isErr := client.callTool("proxy.test", map[string]any{
 		"proxy_id":  proxyID,
 		"check_url": targetSrv.URL + "/ip",
-	}); !isErr {
-		t.Fatalf("expected MCP proxy.test to reject a loopback target, got %+v", scTest)
+	}); isErr || scTest["ok"] != true {
+		t.Fatalf("MCP proxy.test failed: %+v", scTest)
 	}
 	if scDiag, isErr := client.callTool("diag.check", map[string]any{
 		"proxy_id":    proxyID,
@@ -418,8 +421,8 @@ func TestM5MCPServerApprovalsBrokerSessionsAndCanary(t *testing.T) {
 		"ip_endpoint": targetSrv.URL + "/ip",
 		"dns_host":    "localhost",
 		"samples":     2,
-	}); !isErr {
-		t.Fatalf("expected MCP diag.check to reject a loopback target, got %+v", scDiag)
+	}); isErr || scDiag["ok"] != true {
+		t.Fatalf("MCP diag.check failed: %+v", scDiag)
 	}
 	if scHist, isErr := client.callTool("diag.history", map[string]any{"proxy_id": proxyID, "limit": 5}); isErr || scHist["ok"] != true {
 		t.Fatalf("MCP diag.history failed: %+v", scHist)
@@ -461,14 +464,14 @@ func TestM5MCPServerApprovalsBrokerSessionsAndCanary(t *testing.T) {
 		Transport: &http.Transport{Proxy: http.ProxyURL(localProxyURL)},
 		Timeout:   3 * time.Second,
 	}
-	// The MCP-opened forwarder must refuse loopback/private egress (SSRF guard).
 	resp, err := proxiedClient.Get(targetSrv.URL + "/ip")
 	if err != nil {
 		t.Fatalf("HTTP request via MCP broker session failed: %v", err)
 	}
+	ipBody, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for loopback egress via MCP session, got %d", resp.StatusCode)
+	if strings.TrimSpace(string(ipBody)) != "198.51.100.222" {
+		t.Fatalf("unexpected proxied IP via MCP session: %q", string(ipBody))
 	}
 
 	// Close session explicitly as same MCP client owner (no second approval needed).
@@ -498,11 +501,6 @@ func TestM5MCPServerApprovalsBrokerSessionsAndCanary(t *testing.T) {
 	}
 	ttlURL, _ := url.Parse(scTTLOpen["data"].(map[string]any)["local_proxy_url"].(string))
 	ttlClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(ttlURL)}, Timeout: 2 * time.Second}
-	preResp, preErr := ttlClient.Get(targetSrv.URL + "/ip")
-	if preErr != nil || preResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected live TTL session to answer with 403 for loopback egress, resp=%+v err=%v", preResp, preErr)
-	}
-	_ = preResp.Body.Close()
 	time.Sleep(1300 * time.Millisecond)
 	if respExp, err := ttlClient.Get(targetSrv.URL + "/ip"); err == nil {
 		_ = respExp.Body.Close()

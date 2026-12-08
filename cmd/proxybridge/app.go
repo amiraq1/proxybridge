@@ -1154,12 +1154,16 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 		Short: "Model Context Protocol (MCP) server commands",
 	}
 	var mcpClientName string
+	var mcpAllowLoopback bool
 	mcpServeCmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run client-agnostic JSON-RPC 2.0 MCP server over stdio",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			lastCmdName = "proxybridge mcp serve"
+			if mcpAllowLoopback && !allowLoopbackInBuild {
+				return pberrors.NewValidation("--allow-loopback is only available in test builds (-tags testloopback)", nil)
+			}
 			deps, err := openService(cmd.Context())
 			if err != nil {
 				return err
@@ -1173,8 +1177,11 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 				defer func() { _ = deps.vault.Lock() }()
 			}
 
-			// MCP clients are untrusted callers: loopback/RFC1918 egress is never enabled here.
-			sessions := proxy.NewSessionManager(proxy.ForwarderOptions{})
+			// MCP clients are untrusted callers: loopback/RFC1918 egress is only reachable
+			// in binaries built with -tags testloopback.
+			sessions := proxy.NewSessionManager(proxy.ForwarderOptions{
+				AllowLoopbackForTest: mcpAllowLoopback && allowLoopbackInBuild,
+			})
 			sessions.SetExpireHook(func(sessionID, proxyID, ownerActor string) {
 				deps.service.RecordAuditEvent(context.Background(), ownerActor, "proxybridge mcp serve", contracts.ScopeWrite, "broker.session_expire", sessionID, "success", map[string]string{
 					"proxy_id": proxyID,
@@ -1187,7 +1194,7 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 				ServerVersion:        buildVersion,
 				ClientName:           mcpClientName,
 				ClientNameExplicit:   clientExplicit,
-				AllowLoopbackForTest: false,
+				AllowLoopbackForTest: mcpAllowLoopback && allowLoopbackInBuild,
 			})
 			if err := srv.Serve(cmd.Context(), stdin, stdout, stderr); err != nil {
 				return pberrors.NewGeneral("mcp server terminated with error", err)
@@ -1197,6 +1204,7 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 		},
 	}
 	mcpServeCmd.Flags().StringVar(&mcpClientName, "client-name", "stdio-client", "Default MCP client name used in audit attribution")
+	mcpServeCmd.Flags().BoolVar(&mcpAllowLoopback, "allow-loopback", false, "Allow loopback targets (test builds only)")
 	mcpCmd.AddCommand(mcpServeCmd)
 
 	// --- vault commands ---

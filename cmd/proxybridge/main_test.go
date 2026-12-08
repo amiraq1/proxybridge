@@ -299,6 +299,19 @@ func mustSerialize(t *testing.T, v any) string {
 	return string(b)
 }
 
+// Shipped binaries must never expose loopback egress to MCP clients: the test-only flag is
+// compiled out unless the binary was built with -tags testloopback.
+func TestMCPServeRejectsLoopbackOutsideTestBuild(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := Execute([]string{"mcp", "serve", "--allow-loopback"}, &out, &errBuf)
+	if code != contracts.ExitUsageValidation {
+		t.Fatalf("expected ExitUsageValidation, got %d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "test builds") {
+		t.Fatalf("expected an explicit test-build-only error, got %q", errBuf.String())
+	}
+}
+
 func TestCLIHardeningFlagsDenyVaultRotateAndReconcile(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
