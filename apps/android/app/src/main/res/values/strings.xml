@@ -1,6 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ProxyBridge</string>
+
+    <!-- Navigation & TopBar -->
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_providers">Providers</string>
+    <string name="nav_proxies">Proxies</string>
+    <string name="nav_diag_short">Diag</string>
+    <string name="nav_diagnostics">Diagnostics</string>
+    <string name="nav_approvals">Approvals</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_security_scope">Security &amp; Scope</string>
+
+    <!-- Common Actions -->
     <string name="action_cancel">Cancel</string>
     <string name="action_confirm">Confirm</string>
+    <string name="action_close">Close</string>
+    <string name="action_submit">Submit</string>
+    <string name="action_delete">Delete</string>
+
+    <!-- Security & Scope Dialog (verbatim Phase M6.1 scope note) -->
+    <string name="dialog_scope_title">Security &amp; Scope</string>
+    <string name="scope_note_heading">Scope Note (Phase M6.1)</string>
+    <string name="scope_note_body">Zero raw secrets cross Go-&gt;Kotlin. System-wide Android VpnService and per-app Split Tunneling are deferred to Phase M6.2.</string>
+
+    <!-- Biometric Challenges -->
+    <string name="dialog_biometric_approval_title">Biometric Approval Required</string>
+    <string name="action_confirm_biometrics">Confirm with Biometrics</string>
+    <string name="action_defer_approvals">Defer to Approvals</string>
+    <string name="label_action_scope_fmt">Action: %1$s (%2$s)</string>
+    <string name="label_params_hash_fmt">params_hash: %1$s</string>
+    <string name="label_expires_at_fmt">expires_at: %1$s</string>
+
+    <string name="bio_unlock_title">Unlock ProxyBridge Vault</string>
+    <string name="bio_unlock_subtitle">Confirm device biometric or screen lock to unwrap SecretStore master key</string>
+    <string name="bio_approve_title">Approve Operation</string>
+    <string name="bio_approve_subtitle">Confirm %1$s via biometrics or device credential</string>
+    <string name="bio_reject_title">Reject Operation</string>
+    <string name="bio_reject_subtitle">Confirm rejection of %1$s</string>
+    <string name="bio_confirm_action_title">Confirm %1$s</string>
+    <string name="bio_confirm_action_subtitle">Scope: %1$s • params_hash: %2$s</string>
 </resources>
