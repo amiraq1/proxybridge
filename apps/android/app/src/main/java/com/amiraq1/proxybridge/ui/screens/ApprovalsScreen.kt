@@ -1,7 +1,10 @@
 package com.amiraq1.proxybridge.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,10 +21,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,19 +36,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.Preview
 import com.amiraq1.proxybridge.R
 import com.amiraq1.proxybridge.model.ApprovalSummary
 import com.amiraq1.proxybridge.ui.ProxyBridgeUiState
 import com.amiraq1.proxybridge.ui.components.EmptyState
+import com.amiraq1.proxybridge.ui.components.HandleText
+import com.amiraq1.proxybridge.ui.components.ProxyBridgeCard
 import com.amiraq1.proxybridge.ui.components.StatusChip
 import com.amiraq1.proxybridge.ui.components.StatusTone
+import com.amiraq1.proxybridge.ui.formatOperatorTimestamp
+import com.amiraq1.proxybridge.ui.humanizeAction
 import com.amiraq1.proxybridge.ui.theme.Dimens
 import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTextStyles
-import com.amiraq1.proxybridge.ui.theme.extendedColors
-import com.amiraq1.proxybridge.ui.truncateParamsHash
+import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTheme
+import com.amiraq1.proxybridge.ui.truncateHandle
 import java.util.Locale
 
 enum class ApprovalFilter {
@@ -145,10 +152,12 @@ fun ApprovalsScreen(
 
         when (ui) {
             ApprovalsUiState.Loading -> {
-                Text(
-                    text = stringResource(R.string.nav_approvals),
-                    style = MaterialTheme.typography.titleMedium
-                )
+                ProxyBridgeCard {
+                    Text(
+                        text = stringResource(R.string.nav_approvals),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
             }
 
             is ApprovalsUiState.Error -> {
@@ -160,6 +169,7 @@ fun ApprovalsScreen(
             }
 
             is ApprovalsUiState.Empty -> {
+                val showHistoryButton = ui.filter == ApprovalFilter.Pending && ui.totalCount > 0
                 EmptyState(
                     icon = Icons.Filled.VerifiedUser,
                     title = stringResource(
@@ -175,7 +185,9 @@ fun ApprovalsScreen(
                         } else {
                             R.string.appr_empty_all_helper
                         }
-                    )
+                    ),
+                    actionLabel = if (showHistoryButton) stringResource(R.string.appr_empty_action_show_all) else null,
+                    onAction = if (showHistoryButton) ({ filter = ApprovalFilter.All }) else null
                 )
             }
 
@@ -196,7 +208,7 @@ fun ApprovalsScreen(
                                     onApproveWithBiometrics(item.approvalId)
                                 }
                             },
-                            onDeny = {
+                            onReject = {
                                 val now = System.currentTimeMillis()
                                 if (!state.isBusy && now - lastActionTapMs >= 600L) {
                                     lastActionTapMs = now
@@ -211,13 +223,15 @@ fun ApprovalsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ApprovalCard(
     item: ApprovalSummary,
     actionsEnabled: Boolean,
     onApprove: () -> Unit,
-    onDeny: () -> Unit
+    onReject: () -> Unit
 ) {
+    val isPending = item.status.equals("pending", ignoreCase = true)
     val isDestructive = item.scope.equals("destructive", ignoreCase = true)
     val scopeTone = if (isDestructive) StatusTone.Destructive else StatusTone.Pending
     val statusTone = when (item.status.lowercase(Locale.ROOT)) {
@@ -227,75 +241,81 @@ private fun ApprovalCard(
         "expired" -> StatusTone.Degraded
         else -> StatusTone.Neutral
     }
-    val ext = MaterialTheme.extendedColors
+    val cardTone = when {
+        isPending && isDestructive -> StatusTone.Destructive
+        isPending -> StatusTone.Pending
+        else -> null
+    }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = Dimens.CardShape,
-        colors = CardDefaults.cardColors(
-            containerColor = if (isDestructive && item.status == "pending") {
-                ext.destructive.container.copy(alpha = 0.35f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainer
-            }
-        )
-    ) {
-        Column(
-            modifier = Modifier.padding(Dimens.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
-        ) {
-            Row(
+    ProxyBridgeCard(tone = cardTone) {
+        Column(verticalArrangement = Arrangement.spacedBy(Dimens.Space1)) {
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(Dimens.ChipGap)
             ) {
                 Text(
-                    text = item.action,
+                    text = humanizeAction(item.action),
                     style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.padding(end = Dimens.Space1)
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap)) {
                     StatusChip(
                         label = stringResource(
                             if (isDestructive) R.string.appr_scope_destructive else R.string.appr_scope_write
                         ),
-                        tone = scopeTone
+                        tone = scopeTone,
+                        icon = if (isDestructive) Icons.Filled.Warning else null
                     )
                     StatusChip(label = item.status, tone = statusTone)
                 }
             }
 
             Text(
-                text = stringResource(R.string.appr_id_fmt, item.approvalId),
-                style = ProxyBridgeTextStyles.MonospaceMeta,
+                text = stringResource(R.string.appr_target_fmt, truncateHandle(item.targetRef)),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                text = stringResource(R.string.appr_requester_fmt, item.requestedBy),
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = stringResource(R.string.appr_target_actor_fmt, item.targetRef, item.requestedBy),
-                style = MaterialTheme.typography.bodySmall
-            )
-            Text(
                 text = stringResource(
-                    R.string.label_params_hash_fmt,
-                    truncateParamsHash(item.paramsHash)
+                    R.string.appr_expires_fmt,
+                    formatOperatorTimestamp(item.expiresAt)
                 ),
-                style = ProxyBridgeTextStyles.MonospaceMeta
-            )
-            Text(
-                text = stringResource(R.string.label_expires_at_fmt, item.expiresAt),
                 style = ProxyBridgeTextStyles.MonospaceMeta,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            if (item.status == "pending") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Dimens.RowGap)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap),
+                verticalArrangement = Arrangement.spacedBy(Dimens.SpaceHalf)
+            ) {
+                HandleText(
+                    label = stringResource(R.string.appr_id_label),
+                    value = item.approvalId
+                )
+                HandleText(
+                    label = stringResource(R.string.appr_hash_label),
+                    value = item.paramsHash
+                )
+            }
+
+            if (isPending) {
+                // FlowRow wraps cleanly at 1.3x font scale on narrow phones without button clipping.
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = Dimens.SpaceHalf),
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.RowGap),
+                    verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
                 ) {
                     val approveColors = if (isDestructive) {
                         ButtonDefaults.buttonColors(
-                            containerColor = ext.destructive.container,
-                            contentColor = ext.destructive.onContainer
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
                         )
                     } else {
                         ButtonDefaults.buttonColors()
@@ -304,27 +324,73 @@ private fun ApprovalCard(
                         onClick = onApprove,
                         enabled = actionsEnabled,
                         colors = approveColors,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = Dimens.MinTouchTarget)
+                        modifier = Modifier.defaultMinSize(minHeight = Dimens.MinTouchTarget)
                     ) {
-                        Icon(Icons.Filled.Check, contentDescription = null)
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(Dimens.IconSmall)
+                        )
                         Spacer(Modifier.width(Dimens.SpaceHalf))
                         Text(stringResource(R.string.appr_action_approve))
                     }
                     OutlinedButton(
-                        onClick = onDeny,
+                        onClick = onReject,
                         enabled = actionsEnabled,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = Dimens.MinTouchTarget)
+                        border = BorderStroke(Dimens.BorderWidth, MaterialTheme.colorScheme.outline),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        modifier = Modifier.defaultMinSize(minHeight = Dimens.MinTouchTarget)
                     ) {
-                        Icon(Icons.Filled.Close, contentDescription = null)
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(Dimens.IconSmall)
+                        )
                         Spacer(Modifier.width(Dimens.SpaceHalf))
                         Text(stringResource(R.string.appr_action_deny))
                     }
                 }
             }
         }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun ApprovalsMixedScopePreview() {
+    ProxyBridgeTheme {
+        ApprovalsScreen(
+            state = ProxyBridgeUiState(
+                hasLoadedInitial = true,
+                approvals = listOf(
+                    ApprovalSummary(
+                        approvalId = "apr_0195a8f29b417d9c",
+                        action = "proxy.delete",
+                        scope = "destructive",
+                        targetRef = "px_0195a8f29b417d9c",
+                        paramsHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                        requestedBy = "mcp:agent",
+                        status = "pending",
+                        createdAt = "2026-12-08T10:00:00Z",
+                        expiresAt = "2026-12-08T10:15:00Z"
+                    ),
+                    ApprovalSummary(
+                        approvalId = "apr_0195a8f20002",
+                        action = "proxy.create",
+                        scope = "write",
+                        targetRef = "prv_ur_01",
+                        paramsHash = "abcdef0123456789abcdef0123456789abcdef01",
+                        requestedBy = "mcp:agent",
+                        status = "pending",
+                        createdAt = "2026-12-08T10:01:00Z",
+                        expiresAt = "2026-12-08T10:16:00Z"
+                    )
+                )
+            ),
+            onApproveWithBiometrics = {},
+            onRejectWithBiometrics = {}
+        )
     }
 }

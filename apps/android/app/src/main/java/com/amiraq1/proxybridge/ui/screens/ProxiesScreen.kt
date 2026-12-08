@@ -1,8 +1,11 @@
 package com.amiraq1.proxybridge.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,6 +13,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,8 +28,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -37,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.tooling.preview.Preview
 import com.amiraq1.proxybridge.R
 import com.amiraq1.proxybridge.model.ProviderSummary
 import com.amiraq1.proxybridge.model.ProxySummary
@@ -54,11 +59,17 @@ import com.amiraq1.proxybridge.model.ProxyTestResult
 import com.amiraq1.proxybridge.ui.ProxyBridgeUiState
 import com.amiraq1.proxybridge.ui.components.ConfirmDialog
 import com.amiraq1.proxybridge.ui.components.EmptyState
+import com.amiraq1.proxybridge.ui.components.HandleText
 import com.amiraq1.proxybridge.ui.components.ProtocolPill
+import com.amiraq1.proxybridge.ui.components.ProxyBridgeCard
+import com.amiraq1.proxybridge.ui.components.SectionHeader
 import com.amiraq1.proxybridge.ui.components.StatusChip
 import com.amiraq1.proxybridge.ui.components.StatusTone
 import com.amiraq1.proxybridge.ui.theme.Dimens
 import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTextStyles
+import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTheme
+import com.amiraq1.proxybridge.ui.theme.extendedColors
+import com.amiraq1.proxybridge.ui.truncateHandle
 import java.util.Locale
 
 enum class ProxyProviderFilter(val kindKey: String?) {
@@ -122,6 +133,7 @@ fun toProxiesUiState(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProxiesScreen(
     state: ProxyBridgeUiState,
@@ -138,6 +150,11 @@ fun ProxiesScreen(
     var pendingDeleteProxyId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val providers = state.providers
+    val canCreateHttps = !state.isBusy && providers.any { it.kind.equals("urnetwork", ignoreCase = true) }
+    val canImportLocal = !state.isBusy && providers.any {
+        it.kind.equals("standard", ignoreCase = true) ||
+            it.kind.equals("wireguard", ignoreCase = true)
+    }
     val ui = toProxiesUiState(state, selectedFilter)
 
     Column(
@@ -146,25 +163,23 @@ fun ProxiesScreen(
             .padding(horizontal = Dimens.ScreenHorizontal, vertical = Dimens.ScreenVertical),
         verticalArrangement = Arrangement.spacedBy(Dimens.CardGap)
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(Dimens.RowGap)
+            horizontalArrangement = Arrangement.spacedBy(Dimens.RowGap),
+            verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
         ) {
             Button(
                 onClick = { showCreateDialog = true },
-                enabled = !state.isBusy && providers.any { it.kind.equals("urnetwork", ignoreCase = true) },
+                enabled = canCreateHttps,
                 modifier = Modifier.defaultMinSize(minHeight = Dimens.MinTouchTarget)
             ) {
-                Icon(Icons.Filled.Add, contentDescription = null)
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(Dimens.IconSmall))
                 Spacer(Modifier.width(Dimens.SpaceHalf))
                 Text(stringResource(R.string.proxy_action_create_https))
             }
             OutlinedButton(
                 onClick = { showImportDialog = true },
-                enabled = !state.isBusy && providers.any {
-                    it.kind.equals("standard", ignoreCase = true) ||
-                        it.kind.equals("wireguard", ignoreCase = true)
-                },
+                enabled = canImportLocal,
                 modifier = Modifier.defaultMinSize(minHeight = Dimens.MinTouchTarget)
             ) {
                 Text(stringResource(R.string.proxy_action_import))
@@ -193,10 +208,12 @@ fun ProxiesScreen(
 
         when (ui) {
             ProxiesUiState.Loading -> {
-                Text(
-                    text = stringResource(R.string.nav_proxies),
-                    style = MaterialTheme.typography.titleMedium
-                )
+                ProxyBridgeCard {
+                    Text(
+                        text = stringResource(R.string.nav_proxies),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
             }
 
             is ProxiesUiState.Error -> {
@@ -208,6 +225,18 @@ fun ProxiesScreen(
             }
 
             is ProxiesUiState.Empty -> {
+                val emptyActionLabel = when {
+                    ui.hasAnyProxies -> stringResource(R.string.proxy_empty_action_show_all)
+                    canCreateHttps -> stringResource(R.string.proxy_action_create_https)
+                    canImportLocal -> stringResource(R.string.proxy_action_import)
+                    else -> null
+                }
+                val emptyAction: (() -> Unit)? = when {
+                    ui.hasAnyProxies -> ({ selectedFilter = ProxyProviderFilter.All })
+                    canCreateHttps -> ({ showCreateDialog = true })
+                    canImportLocal -> ({ showImportDialog = true })
+                    else -> null
+                }
                 EmptyState(
                     icon = Icons.Filled.Hub,
                     title = stringResource(
@@ -215,38 +244,15 @@ fun ProxiesScreen(
                     ),
                     helper = stringResource(
                         if (ui.hasAnyProxies) R.string.proxy_empty_filtered_helper else R.string.proxy_empty_all_helper
-                    )
+                    ),
+                    actionLabel = emptyActionLabel,
+                    onAction = emptyAction
                 )
             }
 
             is ProxiesUiState.Content -> {
                 ui.lastTestResult?.let { test ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = Dimens.CardShape,
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(Dimens.CardPadding),
-                            verticalArrangement = Arrangement.spacedBy(Dimens.SpaceHalf)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.proxy_last_test_title_fmt, test.proxyId),
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                            Text(
-                                text = stringResource(
-                                    R.string.proxy_last_test_metrics_fmt,
-                                    test.reachable,
-                                    test.latencyMs,
-                                    test.exitIp ?: stringResource(R.string.proxy_not_available)
-                                ),
-                                style = ProxyBridgeTextStyles.NumericBody
-                            )
-                        }
-                    }
+                    LastTestResultStrip(test = test)
                 }
 
                 LazyColumn(
@@ -301,7 +307,7 @@ fun ProxiesScreen(
     pendingDeleteProxyId?.let { targetId ->
         ConfirmDialog(
             title = stringResource(R.string.proxy_delete_dialog_title),
-            message = stringResource(R.string.proxy_delete_dialog_msg_fmt, targetId),
+            message = stringResource(R.string.proxy_delete_consequence_fmt, truncateHandle(targetId)),
             confirmLabel = stringResource(R.string.proxy_action_request_delete),
             dismissLabel = stringResource(R.string.action_cancel),
             isDestructive = true,
@@ -314,6 +320,68 @@ fun ProxiesScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LastTestResultStrip(test: ProxyTestResult) {
+    ProxyBridgeCard(
+        prominent = true,
+        tone = if (test.reachable) StatusTone.Healthy else StatusTone.Destructive
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(Dimens.Space1)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.proxy_last_test_heading),
+                    style = MaterialTheme.typography.titleSmall
+                )
+                StatusChip(
+                    label = stringResource(
+                        if (test.reachable) R.string.proxy_reachable else R.string.proxy_unreachable
+                    ),
+                    tone = if (test.reachable) StatusTone.Healthy else StatusTone.Destructive
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Dimens.Space1Half),
+                verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
+            ) {
+                ProtocolPill(protocol = test.protocol)
+                Column {
+                    Text(
+                        text = stringResource(R.string.proxy_latency_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = stringResource(R.string.proxy_latency_ms_fmt, test.latencyMs),
+                        style = ProxyBridgeTextStyles.MonospaceMeta
+                    )
+                }
+                Column {
+                    Text(
+                        text = stringResource(R.string.proxy_exit_ip_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = test.exitIp?.ifBlank { null } ?: stringResource(R.string.proxy_not_available),
+                        style = ProxyBridgeTextStyles.MonospaceMeta
+                    )
+                }
+                HandleText(
+                    label = stringResource(R.string.proxy_id_label),
+                    value = test.proxyId
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProxyCard(
     proxy: ProxySummary,
@@ -327,46 +395,50 @@ private fun ProxyCard(
         "error", "drifted" -> StatusTone.Destructive
         else -> StatusTone.Neutral
     }
+    val ext = MaterialTheme.extendedColors
+    val displayTitle = proxy.label?.ifBlank { null } ?: truncateHandle(proxy.proxyId)
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = Dimens.CardShape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-    ) {
-        Column(
-            modifier = Modifier.padding(Dimens.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+    ProxyBridgeCard {
+        Column(verticalArrangement = Arrangement.spacedBy(Dimens.Space1)) {
+            Text(
+                text = displayTitle,
+                style = MaterialTheme.typography.titleMedium
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap),
+                verticalArrangement = Arrangement.spacedBy(Dimens.ChipGap)
             ) {
                 ProtocolPill(protocol = proxy.protocol)
                 StatusChip(label = proxy.status, tone = statusTone)
+                proxy.locationCode?.takeIf { it.isNotBlank() }?.let { loc ->
+                    StatusChip(
+                        label = stringResource(R.string.proxy_location_fmt, loc),
+                        tone = StatusTone.Neutral
+                    )
+                }
             }
 
-            Text(
-                text = proxy.label?.ifBlank { proxy.proxyId } ?: proxy.proxyId,
-                style = MaterialTheme.typography.titleMedium
-            )
-            Text(
-                text = stringResource(R.string.proxy_meta_fmt, proxy.proxyId, proxy.correlationTag),
-                style = ProxyBridgeTextStyles.MonospaceMeta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            proxy.locationCode?.takeIf { it.isNotBlank() }?.let { loc ->
-                Text(
-                    text = stringResource(R.string.proxy_location_fmt, loc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap),
+                verticalArrangement = Arrangement.spacedBy(Dimens.SpaceHalf)
+            ) {
+                HandleText(
+                    label = stringResource(R.string.proxy_id_label),
+                    value = proxy.proxyId
                 )
+                if (proxy.correlationTag.isNotBlank()) {
+                    HandleText(
+                        label = stringResource(R.string.proxy_tag_label),
+                        value = proxy.correlationTag
+                    )
+                }
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
             ) {
                 if (!proxy.protocol.equals("wireguard", ignoreCase = true)) {
                     FilledTonalButton(
@@ -374,7 +446,11 @@ private fun ProxyCard(
                         enabled = !isBusy,
                         modifier = Modifier.defaultMinSize(minHeight = Dimens.MinTouchTarget)
                     ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Icon(
+                            Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(Dimens.IconSmall)
+                        )
                         Spacer(Modifier.width(Dimens.SpaceHalf))
                         Text(stringResource(R.string.proxy_action_test))
                     }
@@ -382,19 +458,25 @@ private fun ProxyCard(
                     Spacer(Modifier.width(Dimens.Space1))
                 }
 
-                IconButton(
+                OutlinedButton(
                     onClick = onDeleteRequest,
                     enabled = !isBusy,
-                    modifier = Modifier.defaultMinSize(
-                        minWidth = Dimens.MinTouchTarget,
-                        minHeight = Dimens.MinTouchTarget
-                    )
+                    border = BorderStroke(
+                        Dimens.BorderWidth,
+                        ext.destructive.accent.copy(alpha = 0.60f)
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = Dimens.MinTouchTarget)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Delete,
-                        contentDescription = stringResource(R.string.cd_delete_proxy_fmt, proxy.proxyId),
-                        tint = MaterialTheme.colorScheme.error
+                        contentDescription = null,
+                        modifier = Modifier.size(Dimens.IconSmall)
                     )
+                    Spacer(Modifier.width(Dimens.SpaceHalf))
+                    Text(stringResource(R.string.action_delete))
                 }
             }
         }
@@ -485,6 +567,10 @@ private fun ImportResourceDialog(
     var payload by remember { mutableStateOf("") }
     var secretVisible by remember { mutableStateOf(false) }
 
+    DisposableEffect(Unit) {
+        onDispose { payload = "" }
+    }
+
     val selectedProvider = providers.firstOrNull { it.id == selectedProviderId } ?: providers.firstOrNull()
     val isWg = selectedProvider?.kind.equals("wireguard", ignoreCase = true)
 
@@ -504,7 +590,13 @@ private fun ImportResourceDialog(
                     providers.forEach { p ->
                         FilterChip(
                             selected = selectedProvider?.id == p.id,
-                            onClick = { selectedProviderId = p.id },
+                            onClick = {
+                                if (selectedProviderId != p.id) {
+                                    payload = ""
+                                    secretVisible = false
+                                    selectedProviderId = p.id
+                                }
+                            },
                             label = {
                                 Text(
                                     stringResource(
@@ -555,6 +647,10 @@ private fun ImportResourceDialog(
                             )
                         }
                     },
+                    supportingText = {
+                        Text(stringResource(R.string.proxy_import_secret_note))
+                    },
+                    singleLine = !isWg,
                     minLines = if (isWg) 4 else 1,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -590,4 +686,53 @@ private fun ImportResourceDialog(
             }
         }
     )
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun ProxiesContentPreview() {
+    ProxyBridgeTheme {
+        ProxiesScreen(
+            state = ProxyBridgeUiState(
+                hasLoadedInitial = true,
+                providers = listOf(
+                    ProviderSummary("prv_ur", "urnetwork", "URnetwork", "active"),
+                    ProviderSummary("prv_std", "standard", "Standard", "active")
+                ),
+                lastProxyTest = ProxyTestResult(
+                    proxyId = "px_0195a8f29b417d9c",
+                    protocol = "https",
+                    reachable = true,
+                    latencyMs = 42,
+                    exitIp = "198.51.100.77"
+                ),
+                proxies = listOf(
+                    ProxySummary(
+                        proxyId = "px_0195a8f29b417d9c",
+                        providerId = "prv_ur",
+                        track = "hosted_proxy",
+                        correlationTag = "pb_9911aa22cc33",
+                        protocol = "https",
+                        locationCode = "us-east",
+                        label = "Work Exit",
+                        status = "active"
+                    ),
+                    ProxySummary(
+                        proxyId = "px_wg_edge_01",
+                        providerId = "prv_std",
+                        track = "hosted_proxy",
+                        correlationTag = "pb_wg_1",
+                        protocol = "wireguard",
+                        label = "Home Config",
+                        status = "active"
+                    )
+                )
+            ),
+            onCreateHTTPSProxy = { _, _, _, _ -> },
+            onImportStandardProxy = { _, _, _ -> },
+            onImportWireGuardProfile = { _, _, _ -> },
+            onTestProxy = {},
+            onDeleteProxy = {}
+        )
+    }
 }

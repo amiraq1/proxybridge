@@ -1,5 +1,7 @@
 package com.amiraq1.proxybridge.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,20 +23,22 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,18 +47,25 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.tooling.preview.Preview
 import com.amiraq1.proxybridge.R
 import com.amiraq1.proxybridge.model.ProviderSummary
 import com.amiraq1.proxybridge.ui.ProxyBridgeUiState
 import com.amiraq1.proxybridge.ui.components.EmptyState
+import com.amiraq1.proxybridge.ui.components.HandleText
 import com.amiraq1.proxybridge.ui.components.ProtocolPill
+import com.amiraq1.proxybridge.ui.components.ProxyBridgeCard
 import com.amiraq1.proxybridge.ui.components.StatusChip
 import com.amiraq1.proxybridge.ui.components.StatusTone
 import com.amiraq1.proxybridge.ui.theme.Dimens
-import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTextStyles
+import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTheme
 import java.util.Locale
 
 sealed interface ProvidersUiState {
@@ -106,10 +117,12 @@ fun ProvidersScreen(
                         .fillMaxSize()
                         .padding(horizontal = Dimens.ScreenHorizontal, vertical = Dimens.ScreenVertical)
                 ) {
-                    Text(
-                        text = stringResource(R.string.nav_providers),
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                    ProxyBridgeCard {
+                        Text(
+                            text = stringResource(R.string.nav_providers),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
                 }
             }
 
@@ -117,7 +130,9 @@ fun ProvidersScreen(
                 EmptyState(
                     icon = Icons.Filled.Public,
                     title = stringResource(R.string.prov_empty_title),
-                    helper = stringResource(R.string.prov_empty_helper)
+                    helper = stringResource(R.string.prov_empty_helper),
+                    actionLabel = stringResource(R.string.prov_action_add),
+                    onAction = { if (!state.isBusy) showAddSheet = true }
                 )
             }
 
@@ -125,7 +140,9 @@ fun ProvidersScreen(
                 EmptyState(
                     icon = Icons.Filled.ErrorOutline,
                     title = ui.message,
-                    helper = stringResource(R.string.prov_empty_helper)
+                    helper = stringResource(R.string.prov_empty_helper),
+                    actionLabel = stringResource(R.string.prov_action_add),
+                    onAction = { if (!state.isBusy) showAddSheet = true }
                 )
             }
 
@@ -151,6 +168,8 @@ fun ProvidersScreen(
         ExtendedFloatingActionButton(
             onClick = { if (!state.isBusy) showAddSheet = true },
             expanded = fabExpanded,
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
             icon = { Icon(Icons.Filled.Add, contentDescription = null) },
             text = { Text(stringResource(R.string.prov_action_add)) },
             modifier = Modifier
@@ -175,6 +194,11 @@ fun ProvidersScreen(
     }
 }
 
+private sealed interface CapabilityBadge {
+    data class Proto(val protocol: String) : CapabilityBadge
+    data class Cap(val label: String) : CapabilityBadge
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProviderCard(provider: ProviderSummary) {
@@ -190,62 +214,145 @@ private fun ProviderCard(provider: ProviderSummary) {
         else -> StatusTone.Neutral
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = Dimens.CardShape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-    ) {
-        Column(
-            modifier = Modifier.padding(Dimens.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
-        ) {
-            Row(
+    var capsExpanded by rememberSaveable(provider.id) { mutableStateOf(false) }
+
+    val capabilityItems = buildProviderCapabilityBadges(provider.capabilities)
+    val collapsedLimit = 3
+    val hasOverflow = capabilityItems.size > collapsedLimit
+    val visibleItems = if (capsExpanded || !hasOverflow) {
+        capabilityItems
+    } else {
+        capabilityItems.take(collapsedLimit)
+    }
+
+    ProxyBridgeCard {
+        Column(verticalArrangement = Arrangement.spacedBy(Dimens.Space1)) {
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(Dimens.ChipGap)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = provider.displayName,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = stringResource(R.string.prov_id_fmt, provider.id),
-                        style = ProxyBridgeTextStyles.MonospaceMeta,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = provider.displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(end = Dimens.Space1)
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap)) {
                     StatusChip(label = kindLabel, tone = StatusTone.Neutral)
                     StatusChip(label = provider.status, tone = statusTone)
                 }
             }
 
-            val caps = provider.capabilities
-            val badges = buildList {
-                if (caps["hosted_proxy.protocol.https"] == true) add("https")
-                if (caps["hosted_proxy.protocol.socks5"] == true) add("socks5")
-                if (caps["hosted_proxy.protocol.http"] == true) add("http")
-                if (caps["wireguard.profile"] == true || caps["hosted_proxy.protocol.wireguard"] == true) {
-                    add("wireguard")
-                }
-            }
-            if (badges.isNotEmpty() || caps["profile.import"] == true) {
+            HandleText(
+                label = stringResource(R.string.prov_id_label),
+                value = provider.id
+            )
+
+            if (capabilityItems.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.prov_caps_heading),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = Dimens.SpaceHalf)
+                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap),
                     verticalArrangement = Arrangement.spacedBy(Dimens.ChipGap)
                 ) {
-                    badges.forEach { proto -> ProtocolPill(protocol = proto) }
-                    if (caps["profile.import"] == true) {
-                        StatusChip(
-                            label = stringResource(R.string.prov_cap_import),
-                            tone = StatusTone.Healthy
-                        )
+                    visibleItems.forEach { badge ->
+                        when (badge) {
+                            is CapabilityBadge.Proto -> ProtocolPill(protocol = badge.protocol)
+                            is CapabilityBadge.Cap -> StatusChip(label = badge.label, tone = StatusTone.Neutral)
+                        }
+                    }
+                    if (hasOverflow) {
+                        val overflowCount = capabilityItems.size - collapsedLimit
+                        val overflowCd = if (capsExpanded) {
+                            stringResource(R.string.prov_cap_show_less)
+                        } else {
+                            stringResource(R.string.cd_prov_cap_expand_fmt, overflowCount)
+                        }
+                        Surface(
+                            shape = Dimens.PillShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            border = BorderStroke(Dimens.BorderWidth, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clip(Dimens.PillShape)
+                                .clickable(role = Role.Button) { capsExpanded = !capsExpanded }
+                                .semantics { contentDescription = overflowCd }
+                        ) {
+                            Text(
+                                text = if (capsExpanded) {
+                                    stringResource(R.string.prov_cap_show_less)
+                                } else {
+                                    stringResource(R.string.prov_cap_more_fmt, overflowCount)
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(
+                                    horizontal = Dimens.Space1,
+                                    vertical = Dimens.SpaceHalf
+                                )
+                            )
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun buildProviderCapabilityBadges(caps: Map<String, Boolean>): List<CapabilityBadge> {
+    if (caps.isEmpty()) return emptyList()
+    val orderedKeys = listOf(
+        "hosted_proxy.protocol.https",
+        "hosted_proxy.protocol.socks5",
+        "hosted_proxy.protocol.http",
+        "wireguard.profile",
+        "hosted_proxy.protocol.wireguard",
+        "profile.import",
+        "profile.redacted_export",
+        "hosted_proxy.create",
+        "hosted_proxy.delete",
+        "hosted_proxy.unique_exit",
+        "operator.auth",
+        "operator.client.list",
+        "operator.client.delete",
+        "usage.read",
+        "reconcile.correlation_tag"
+    )
+    val items = mutableListOf<CapabilityBadge>()
+    val consumed = mutableSetOf<String>()
+    orderedKeys.forEach { key ->
+        if (caps[key] == true) {
+            consumed.add(key)
+            val badge = when (key) {
+                "hosted_proxy.protocol.https" -> CapabilityBadge.Proto("https")
+                "hosted_proxy.protocol.socks5" -> CapabilityBadge.Proto("socks5")
+                "hosted_proxy.protocol.http" -> CapabilityBadge.Proto("http")
+                "wireguard.profile" -> CapabilityBadge.Proto("wireguard")
+                "hosted_proxy.protocol.wireguard" -> CapabilityBadge.Cap(stringResource(R.string.prov_cap_wg_hosted))
+                "profile.import" -> CapabilityBadge.Cap(stringResource(R.string.prov_cap_import))
+                "profile.redacted_export" -> CapabilityBadge.Cap(stringResource(R.string.prov_cap_redacted_export))
+                "hosted_proxy.create" -> CapabilityBadge.Cap(stringResource(R.string.prov_cap_proxy_create))
+                "hosted_proxy.delete" -> CapabilityBadge.Cap(stringResource(R.string.prov_cap_proxy_delete))
+                "hosted_proxy.unique_exit" -> CapabilityBadge.Cap(stringResource(R.string.prov_cap_unique_exit))
+                "operator.auth" -> CapabilityBadge.Cap(stringResource(R.string.prov_cap_operator_auth))
+                "operator.client.list" -> CapabilityBadge.Cap(stringResource(R.string.prov_cap_client_list))
+                "operator.client.delete" -> CapabilityBadge.Cap(stringResource(R.string.prov_cap_client_delete))
+                "usage.read" -> CapabilityBadge.Cap(stringResource(R.string.prov_cap_usage))
+                "reconcile.correlation_tag" -> CapabilityBadge.Cap(stringResource(R.string.prov_cap_corr_tag))
+                else -> CapabilityBadge.Cap(key)
+            }
+            items.add(badge)
+        }
+    }
+    caps.entries
+        .filter { it.value && it.key !in consumed }
+        .sortedBy { it.key }
+        .forEach { items.add(CapabilityBadge.Cap(it.key)) }
+    return items
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -263,6 +370,10 @@ private fun AddProviderBottomSheet(
     var tokenVisible by remember { mutableStateOf(false) }
     var touched by remember { mutableStateOf(false) }
 
+    DisposableEffect(Unit) {
+        onDispose { token = "" }
+    }
+
     val nameInvalid = touched && displayName.isBlank()
     val tokenInvalid = touched && selectedKind == "urnetwork" && token.isBlank()
     val valid = isProviderInputValid(selectedKind, displayName, token)
@@ -272,7 +383,8 @@ private fun AddProviderBottomSheet(
             token = ""
             onDismiss()
         },
-        sheetState = sheetState
+        sheetState = sheetState,
+        shape = Dimens.DialogShape
     ) {
         Column(
             modifier = Modifier
@@ -289,16 +401,26 @@ private fun AddProviderBottomSheet(
                 style = MaterialTheme.typography.headlineSmall
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap)) {
-                listOf(
-                    "urnetwork" to stringResource(R.string.prov_kind_urnetwork),
-                    "standard" to stringResource(R.string.prov_kind_standard),
-                    "wireguard" to stringResource(R.string.prov_kind_wireguard)
-                ).forEach { (kind, label) ->
-                    FilterChip(
+            val kindOptions = listOf(
+                "urnetwork" to stringResource(R.string.prov_kind_urnetwork),
+                "standard" to stringResource(R.string.prov_kind_standard),
+                "wireguard" to stringResource(R.string.prov_kind_wireguard)
+            )
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                kindOptions.forEachIndexed { index, (kind, label) ->
+                    SegmentedButton(
                         selected = selectedKind == kind,
-                        onClick = { selectedKind = kind },
-                        label = { Text(label) }
+                        onClick = {
+                            if (selectedKind != kind) {
+                                token = ""
+                                selectedKind = kind
+                            }
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = index,
+                            count = kindOptions.size
+                        ),
+                        label = { Text(label, maxLines = 1) }
                     )
                 }
             }
@@ -355,8 +477,13 @@ private fun AddProviderBottomSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
             } else {
+                val localKindLabel = when (selectedKind) {
+                    "standard" -> stringResource(R.string.prov_kind_standard)
+                    "wireguard" -> stringResource(R.string.prov_kind_wireguard)
+                    else -> selectedKind
+                }
                 Text(
-                    text = stringResource(R.string.prov_local_helper_fmt, selectedKind),
+                    text = stringResource(R.string.prov_local_helper_fmt, localKindLabel),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -395,5 +522,46 @@ private fun AddProviderBottomSheet(
                 }
             }
         }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun ProvidersContentPreview() {
+    ProxyBridgeTheme {
+        ProvidersScreen(
+            state = ProxyBridgeUiState(
+                hasLoadedInitial = true,
+                providers = listOf(
+                    ProviderSummary(
+                        id = "prv_0195a8f29b417d9c",
+                        kind = "urnetwork",
+                        displayName = "Primary URnetwork",
+                        status = "active",
+                        capabilities = mapOf(
+                            "hosted_proxy.protocol.https" to true,
+                            "hosted_proxy.protocol.socks5" to true,
+                            "hosted_proxy.create" to true,
+                            "hosted_proxy.delete" to true,
+                            "operator.client.list" to true,
+                            "reconcile.correlation_tag" to true
+                        )
+                    ),
+                    ProviderSummary(
+                        id = "prv_wg_edge_02",
+                        kind = "wireguard",
+                        displayName = "Edge Configs",
+                        status = "active",
+                        capabilities = mapOf(
+                            "wireguard.profile" to true,
+                            "profile.import" to true,
+                            "profile.redacted_export" to true
+                        )
+                    )
+                )
+            ),
+            onAddURnetwork = { _, _ -> },
+            onAddLocalProvider = { _, _ -> }
+        )
     }
 }

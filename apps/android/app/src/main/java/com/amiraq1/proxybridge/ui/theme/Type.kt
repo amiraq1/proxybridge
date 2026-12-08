@@ -7,7 +7,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 /**
- * Shared tabular-numeral styles for counts, millisecond latencies, hashes, and timestamps.
+ * Shared Operator typography tokens: proportional UI titles/copy and tabular monospace for
+ * identifiers, hashes, latencies, exit IPs, and timestamps.
  */
 object ProxyBridgeTextStyles {
     val Numeric = TextStyle(
@@ -16,14 +17,16 @@ object ProxyBridgeTextStyles {
     )
 
     val NumericHeadline = Numeric.copy(
-        fontSize = 24.sp,
-        lineHeight = 32.sp,
-        fontWeight = FontWeight.Bold
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        fontWeight = FontWeight.SemiBold
     )
 
-    val NumericBody = Numeric.copy(
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
+    val NumericBody = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontFeatureSettings = "tnum",
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
         fontWeight = FontWeight.Medium
     )
 
@@ -33,38 +36,70 @@ object ProxyBridgeTextStyles {
         fontSize = 12.sp,
         lineHeight = 16.sp
     )
+
+    val MonospaceSmall = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontFeatureSettings = "tnum",
+        fontSize = 11.sp,
+        lineHeight = 15.sp
+    )
 }
 
 val ProxyBridgeTypography = Typography(
+    titleLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontSize = 19.sp,
+        lineHeight = 26.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.2).sp
+    ),
     headlineSmall = TextStyle(
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
+        fontFamily = FontFamily.SansSerif,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
         fontWeight = FontWeight.SemiBold
     ),
     titleMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
         fontSize = 16.sp,
-        lineHeight = 24.sp,
+        lineHeight = 22.sp,
         fontWeight = FontWeight.SemiBold
     ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.SemiBold
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontSize = 15.sp,
+        lineHeight = 22.sp
+    ),
     bodyMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
         fontSize = 14.sp,
         lineHeight = 20.sp
     ),
     bodySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
         fontSize = 12.sp,
         lineHeight = 16.sp
     ),
     labelLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.Medium
     ),
     labelMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
         fontSize = 12.sp,
         lineHeight = 16.sp,
         fontWeight = FontWeight.Medium
     ),
     labelSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
         fontSize = 11.sp,
         lineHeight = 14.sp,
         fontWeight = FontWeight.Medium

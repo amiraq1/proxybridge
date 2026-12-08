@@ -1,31 +1,41 @@
 package com.amiraq1.proxybridge.ui.screens
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -35,16 +45,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import com.amiraq1.proxybridge.R
+import com.amiraq1.proxybridge.model.DNSCheckResult
 import com.amiraq1.proxybridge.model.DiagnosticsHistoryItem
 import com.amiraq1.proxybridge.model.DiagnosticsReport
 import com.amiraq1.proxybridge.model.ProxySummary
 import com.amiraq1.proxybridge.ui.ProxyBridgeUiState
 import com.amiraq1.proxybridge.ui.components.EmptyState
+import com.amiraq1.proxybridge.ui.components.HandleText
+import com.amiraq1.proxybridge.ui.components.ProxyBridgeCard
+import com.amiraq1.proxybridge.ui.components.SectionHeader
 import com.amiraq1.proxybridge.ui.components.StatusChip
 import com.amiraq1.proxybridge.ui.components.StatusTone
+import com.amiraq1.proxybridge.ui.formatOperatorTimestamp
 import com.amiraq1.proxybridge.ui.theme.Dimens
 import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTextStyles
+import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTheme
+import com.amiraq1.proxybridge.ui.truncateHandle
 import java.util.Locale
 
 sealed interface DiagnosticsUiState {
@@ -85,7 +104,6 @@ fun toDiagnosticsUiState(state: ProxyBridgeUiState): DiagnosticsUiState {
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiagnosticsScreen(
     state: ProxyBridgeUiState,
@@ -138,10 +156,12 @@ fun DiagnosticsScreen(
         when (ui) {
             DiagnosticsUiState.Loading -> {
                 item(key = "loading") {
-                    Text(
-                        text = stringResource(R.string.nav_diagnostics),
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                    ProxyBridgeCard {
+                        Text(
+                            text = stringResource(R.string.nav_diagnostics),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
                 }
             }
 
@@ -150,7 +170,9 @@ fun DiagnosticsScreen(
                     EmptyState(
                         icon = Icons.Filled.ErrorOutline,
                         title = ui.message,
-                        helper = stringResource(R.string.diag_empty_helper)
+                        helper = stringResource(R.string.diag_empty_helper),
+                        actionLabel = if (canRun) stringResource(R.string.action_retry) else null,
+                        onAction = if (canRun) ({ onRunDiagnostics(effectiveProxyId, samples, compareDirect) }) else null
                     )
                 }
             }
@@ -160,7 +182,15 @@ fun DiagnosticsScreen(
                     EmptyState(
                         icon = Icons.Filled.Speed,
                         title = stringResource(R.string.diag_empty_title),
-                        helper = stringResource(R.string.diag_empty_helper)
+                        helper = stringResource(R.string.diag_empty_helper),
+                        actionLabel = if (canRun) {
+                            stringResource(
+                                if (useProxyTarget) R.string.diag_action_run_proxy else R.string.diag_action_run_direct
+                            )
+                        } else {
+                            null
+                        },
+                        onAction = if (canRun) ({ onRunDiagnostics(effectiveProxyId, samples, compareDirect) }) else null
                     )
                 }
             }
@@ -174,10 +204,7 @@ fun DiagnosticsScreen(
 
                 if (ui.history.isNotEmpty()) {
                     item(key = "history_header") {
-                        Text(
-                            text = stringResource(R.string.diag_history_heading),
-                            style = MaterialTheme.typography.titleMedium
-                        )
+                        SectionHeader(title = stringResource(R.string.diag_history_heading))
                     }
                     items(ui.history, key = { it.id }) { item ->
                         DiagnosticsHistoryCard(item = item)
@@ -203,15 +230,11 @@ private fun DiagnosticsControlsCard(
     onToggleCompareDirect: (Boolean) -> Unit,
     onRun: () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = Dimens.CardShape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-    ) {
-        Column(
-            modifier = Modifier.padding(Dimens.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(Dimens.Space1Half)
-        ) {
+    var proxyDropdownExpanded by rememberSaveable { mutableStateOf(false) }
+    val selectedProxy = activeProxies.firstOrNull { it.proxyId == effectiveProxyId }
+
+    ProxyBridgeCard(prominent = true) {
+        Column(verticalArrangement = Arrangement.spacedBy(Dimens.Space1Half)) {
             Text(
                 text = stringResource(R.string.diag_target_label),
                 style = MaterialTheme.typography.labelLarge
@@ -240,20 +263,54 @@ private fun DiagnosticsControlsCard(
                         color = MaterialTheme.colorScheme.error
                     )
                 } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap)
+                    val selectedDisplay = selectedProxy?.let { formatProxyOption(it) }.orEmpty()
+                    ExposedDropdownMenuBox(
+                        expanded = proxyDropdownExpanded,
+                        onExpandedChange = { proxyDropdownExpanded = !proxyDropdownExpanded }
                     ) {
-                        activeProxies.forEach { px ->
-                            FilterChip(
-                                selected = effectiveProxyId == px.proxyId,
-                                onClick = { onSelectProxy(px.proxyId) },
-                                label = { Text(px.label?.ifBlank { px.proxyId } ?: px.proxyId) }
-                            )
+                        OutlinedTextField(
+                            value = selectedDisplay,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = {
+                                Text(
+                                    stringResource(
+                                        R.string.diag_proxy_picker_label_fmt,
+                                        activeProxies.size
+                                    )
+                                )
+                            },
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = proxyDropdownExpanded)
+                            },
+                            singleLine = true,
+                            modifier = Modifier
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = proxyDropdownExpanded,
+                            onDismissRequest = { proxyDropdownExpanded = false }
+                        ) {
+                            activeProxies.forEach { px ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = formatProxyOption(px),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    onClick = {
+                                        onSelectProxy(px.proxyId)
+                                        proxyDropdownExpanded = false
+                                    }
+                                )
+                            }
                         }
                     }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.defaultMinSize(minHeight = Dimens.MinTouchTarget)
@@ -307,17 +364,24 @@ private fun DiagnosticsControlsCard(
 }
 
 @Composable
+private fun formatProxyOption(proxy: ProxySummary): String {
+    val label = proxy.label?.ifBlank { null } ?: truncateHandle(proxy.proxyId)
+    return stringResource(
+        R.string.diag_proxy_option_fmt,
+        label,
+        proxy.protocol.uppercase(Locale.ROOT),
+        truncateHandle(proxy.proxyId)
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun LatestDiagnosticsCard(report: DiagnosticsReport) {
     val na = stringResource(R.string.proxy_not_available)
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = Dimens.CardShape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-    ) {
-        Column(
-            modifier = Modifier.padding(Dimens.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
-        ) {
+    var detailsExpanded by rememberSaveable(report.runId) { mutableStateOf(false) }
+
+    ProxyBridgeCard(prominent = true) {
+        Column(verticalArrangement = Arrangement.spacedBy(Dimens.Space1Half)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -336,57 +400,39 @@ private fun LatestDiagnosticsCard(report: DiagnosticsReport) {
                 )
             }
 
-            Text(
-                text = stringResource(
-                    R.string.diag_latency_fmt,
-                    report.minMs,
-                    report.avgMs,
-                    report.maxMs,
-                    report.jitterMs
-                ),
-                style = ProxyBridgeTextStyles.NumericBody
-            )
-            Text(
-                text = stringResource(
-                    R.string.diag_samples_rate_fmt,
-                    report.samplesSucceeded,
-                    report.samplesRequested,
-                    (report.successRate * 100).toInt()
-                ),
-                style = ProxyBridgeTextStyles.NumericBody
-            )
-            Text(
-                text = stringResource(
-                    R.string.diag_exit_ips_fmt,
-                    report.exitIp ?: na,
-                    report.directExitIp ?: na,
-                    report.directVsProxyDiff?.toString() ?: na
-                ),
-                style = ProxyBridgeTextStyles.MonospaceMeta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            report.dns?.let { dns ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    StatusChip(
-                        label = stringResource(if (dns.success) R.string.diag_dns_ok else R.string.diag_dns_failed),
-                        tone = if (dns.success) StatusTone.Healthy else StatusTone.Destructive
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.diag_dns_details_fmt,
-                            dns.hostname,
-                            dns.latencyMs,
-                            dns.resolvedAddrs.joinToString(",").ifBlank { na }
-                        ),
-                        style = ProxyBridgeTextStyles.MonospaceMeta,
-                        modifier = Modifier.weight(1f)
+            // Readable headline summary: avg latency, success rate, exit vs direct.
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Dimens.Space2),
+                verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
+            ) {
+                SummaryStat(
+                    label = stringResource(R.string.diag_stat_avg),
+                    value = stringResource(R.string.proxy_latency_ms_fmt, report.avgMs)
+                )
+                SummaryStat(
+                    label = stringResource(R.string.diag_stat_rate),
+                    value = "${(report.successRate * 100).toInt()}%"
+                )
+                SummaryStat(
+                    label = stringResource(R.string.diag_stat_exit),
+                    value = report.exitIp?.ifBlank { null } ?: na
+                )
+                report.directExitIp?.takeIf { it.isNotBlank() }?.let { directIp ->
+                    SummaryStat(
+                        label = stringResource(R.string.diag_stat_direct),
+                        value = directIp
                     )
                 }
+            }
+
+            report.directVsProxyDiff?.let { diff ->
+                StatusChip(
+                    label = stringResource(
+                        if (diff) R.string.diag_diff_isolated else R.string.diag_diff_same
+                    ),
+                    tone = if (diff) StatusTone.Healthy else StatusTone.Degraded
+                )
             }
 
             report.errorSummary?.takeIf { it.isNotBlank() }?.let { err ->
@@ -396,41 +442,152 @@ private fun LatestDiagnosticsCard(report: DiagnosticsReport) {
                     color = MaterialTheme.colorScheme.error
                 )
             }
+
+            TextButton(
+                onClick = { detailsExpanded = !detailsExpanded },
+                modifier = Modifier.defaultMinSize(minHeight = Dimens.MinTouchTarget)
+            ) {
+                Text(
+                    text = stringResource(
+                        if (detailsExpanded) R.string.diag_details_hide else R.string.diag_details_show
+                    )
+                )
+                Spacer(Modifier.width(Dimens.SpaceHalf))
+                Icon(
+                    imageVector = if (detailsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(Dimens.IconSmall)
+                )
+            }
+
+            if (detailsExpanded) {
+                HorizontalDivider(
+                    thickness = Dimens.BorderWidth,
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(Dimens.Space1)) {
+                    HandleText(
+                        label = stringResource(R.string.diag_run_id_label),
+                        value = report.runId
+                    )
+                    report.proxyId?.takeIf { it.isNotBlank() }?.let { pxId ->
+                        HandleText(
+                            label = stringResource(R.string.proxy_id_label),
+                            value = pxId
+                        )
+                    }
+                    Text(
+                        text = stringResource(
+                            R.string.diag_latency_fmt,
+                            report.minMs,
+                            report.avgMs,
+                            report.maxMs,
+                            report.jitterMs
+                        ),
+                        style = ProxyBridgeTextStyles.MonospaceMeta,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.diag_samples_rate_fmt,
+                            report.samplesSucceeded,
+                            report.samplesRequested,
+                            (report.successRate * 100).toInt()
+                        ),
+                        style = ProxyBridgeTextStyles.MonospaceMeta,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    report.dns?.let { dns ->
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap),
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            StatusChip(
+                                label = stringResource(if (dns.success) R.string.diag_dns_ok else R.string.diag_dns_failed),
+                                tone = if (dns.success) StatusTone.Healthy else StatusTone.Destructive
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.diag_dns_details_fmt,
+                                    dns.hostname,
+                                    dns.latencyMs,
+                                    dns.resolvedAddrs.joinToString(",").ifBlank { na }
+                                ),
+                                style = ProxyBridgeTextStyles.MonospaceMeta
+                            )
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun SummaryStat(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(Dimens.SpaceHalf)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = ProxyBridgeTextStyles.MonospaceMeta
+        )
     }
 }
 
 @Composable
 private fun DiagnosticsHistoryCard(item: DiagnosticsHistoryItem) {
     val na = stringResource(R.string.proxy_not_available)
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = Dimens.CardShape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(Dimens.CardPadding),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(Dimens.SpaceHalf)
+    var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
+    val timestampText = formatOperatorTimestamp(item.createdAt)
+
+    ProxyBridgeCard(onClick = { expanded = !expanded }) {
+        Column(verticalArrangement = Arrangement.spacedBy(Dimens.Space1)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = stringResource(
-                        R.string.diag_history_meta_fmt,
-                        item.mode.uppercase(Locale.ROOT),
-                        item.latencyAvgMs,
-                        (item.successRate * 100).toInt()
-                    ),
-                    style = ProxyBridgeTextStyles.NumericBody
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = Dimens.Space1),
+                    verticalArrangement = Arrangement.spacedBy(Dimens.SpaceHalf)
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.diag_history_summary_fmt,
+                            item.mode.uppercase(Locale.ROOT),
+                            item.latencyAvgMs,
+                            (item.successRate * 100).toInt()
+                        ),
+                        style = ProxyBridgeTextStyles.MonospaceMeta
+                    )
+                    if (timestampText.isNotBlank()) {
+                        Text(
+                            text = timestampText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                StatusChip(
+                    label = item.status,
+                    tone = diagnosticsStatusTone(item.status)
+                )
+            }
+
+            if (expanded) {
+                HorizontalDivider(
+                    thickness = Dimens.BorderWidth,
+                    color = MaterialTheme.colorScheme.outlineVariant
                 )
                 Text(
                     text = stringResource(
-                        R.string.diag_history_sub_fmt,
+                        R.string.diag_history_details_fmt,
                         item.proxyId?.ifBlank { stringResource(R.string.diag_target_direct) }
                             ?: stringResource(R.string.diag_target_direct),
                         item.exitIp ?: na
@@ -438,11 +595,73 @@ private fun DiagnosticsHistoryCard(item: DiagnosticsHistoryItem) {
                     style = ProxyBridgeTextStyles.MonospaceMeta,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                item.errorSummary?.takeIf { it.isNotBlank() }?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
-            StatusChip(
-                label = item.status,
-                tone = diagnosticsStatusTone(item.status)
-            )
         }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun DiagnosticsManyProxiesPreview() {
+    val manyProxies = (1..5).map { idx ->
+        ProxySummary(
+            proxyId = "px_0195a8f2000$idx",
+            providerId = "prv_ur",
+            track = "hosted_proxy",
+            correlationTag = "pb_$idx",
+            protocol = if (idx % 2 == 0) "socks5" else "https",
+            label = "Node-$idx",
+            status = "active"
+        )
+    }
+    ProxyBridgeTheme {
+        DiagnosticsScreen(
+            state = ProxyBridgeUiState(
+                hasLoadedInitial = true,
+                proxies = manyProxies,
+                lastDiagnostics = DiagnosticsReport(
+                    runId = "diag_0195a8f29b41",
+                    mode = "proxy",
+                    proxyId = "px_0195a8f20001",
+                    status = "healthy",
+                    samplesRequested = 3,
+                    samplesSucceeded = 3,
+                    successRate = 1.0,
+                    minMs = 18,
+                    avgMs = 24,
+                    maxMs = 31,
+                    jitterMs = 6,
+                    exitIp = "203.0.113.42",
+                    directExitIp = "198.51.100.1",
+                    directVsProxyDiff = true,
+                    dns = DNSCheckResult(
+                        hostname = "example.com",
+                        resolvedAddrs = listOf("93.184.216.34"),
+                        success = true,
+                        latencyMs = 11
+                    )
+                ),
+                diagnosticsHistory = listOf(
+                    DiagnosticsHistoryItem(
+                        id = "h_1",
+                        proxyId = "px_0195a8f20001",
+                        mode = "proxy",
+                        status = "healthy",
+                        latencyAvgMs = 24,
+                        successRate = 1.0,
+                        exitIp = "203.0.113.42",
+                        createdAt = "2026-12-08T10:12:00Z"
+                    )
+                )
+            ),
+            onRunDiagnostics = { _, _, _ -> }
+        )
     }
 }
