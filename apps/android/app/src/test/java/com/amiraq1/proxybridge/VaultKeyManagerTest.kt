@@ -29,8 +29,9 @@ class VaultKeyManagerTest {
     private class InMemoryBlobStore : EncryptedBlobStore {
         var stored: EncryptedSecretBlob? = null
         override fun load(): EncryptedSecretBlob? = stored
-        override fun save(blob: EncryptedSecretBlob) {
+        override fun save(blob: EncryptedSecretBlob): Boolean {
             stored = blob
+            return true
         }
     }
 
@@ -51,5 +52,15 @@ class VaultKeyManagerTest {
 
         val unwrapped = manager.getOrCreatePassphrase()
         assertEquals(generated, unwrapped)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun failsWhenBlobStoreSaveFails() {
+        val store = object : EncryptedBlobStore {
+            override fun load(): EncryptedSecretBlob? = null
+            override fun save(blob: EncryptedSecretBlob): Boolean = false
+        }
+        val manager = VaultKeyManager(FakeWrappingCipher(), store)
+        manager.getOrCreatePassphrase()
     }
 }

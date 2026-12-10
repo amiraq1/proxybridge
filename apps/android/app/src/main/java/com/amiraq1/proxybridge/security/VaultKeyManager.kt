@@ -24,7 +24,7 @@ interface KeyWrappingCipher {
 
 interface EncryptedBlobStore {
     fun load(): EncryptedSecretBlob?
-    fun save(blob: EncryptedSecretBlob)
+    fun save(blob: EncryptedSecretBlob): Boolean
 }
 
 /**
@@ -92,12 +92,13 @@ class SharedPreferencesEncryptedBlobStore(context: Context) : EncryptedBlobStore
         )
     }
 
-    override fun save(blob: EncryptedSecretBlob) {
+    // commit() is synchronous; callers must invoke this off the main thread.
+    override fun save(blob: EncryptedSecretBlob): Boolean {
         val encoder = Base64.getEncoder()
-        prefs.edit()
+        return prefs.edit()
             .putString(KEY_IV, encoder.encodeToString(blob.iv))
             .putString(KEY_CIPHERTEXT, encoder.encodeToString(blob.ciphertext))
-            .apply()
+            .commit()
     }
 
     companion object {
@@ -137,7 +138,9 @@ class VaultKeyManager(
         val passBytes = passphrase.toByteArray(Charsets.UTF_8)
         return try {
             val wrapped = cipher.encrypt(passBytes)
-            blobStore.save(wrapped)
+            if (!blobStore.save(wrapped)) {
+                throw IllegalStateException("failed to persist wrapped passphrase")
+            }
             passphrase
         } finally {
             Arrays.fill(passBytes, 0.toByte())
