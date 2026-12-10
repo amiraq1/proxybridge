@@ -42,6 +42,10 @@ func lockVaultSidecar(vaultPath string, exclusive bool) (func(), error) {
 	}, nil
 }
 
+func renameVaultFile(oldPath, newPath string) error {
+	return os.Rename(oldPath, newPath)
+}
+
 func syncDir(dir string) {
 	d, err := os.Open(dir)
 	if err != nil {

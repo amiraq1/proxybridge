@@ -764,7 +764,7 @@ func writeVaultFileAtomic(path string, doc *vaultDocument) error {
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("secrets: close temp vault file: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := renameVaultFile(tmpPath, path); err != nil {
 		return fmt.Errorf("secrets: rename vault file: %w", err)
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
