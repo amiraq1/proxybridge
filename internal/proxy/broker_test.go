@@ -367,7 +367,6 @@ func TestForwarderCloseTerminatesHijackedTunnelAndSOCKS5Mux(t *testing.T) {
 	}
 }
 
-
 func TestProtectedDialerRejectsActualInternalIPAfterPrecheckPasses(t *testing.T) {
 	opts := proxy.ForwarderOptions{
 		LookupIPs: func(context.Context, string) ([]netip.Addr, error) {
