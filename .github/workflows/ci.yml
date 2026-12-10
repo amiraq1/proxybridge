@@ -46,7 +46,9 @@ jobs:
           CGO_ENABLED: "0"
         run: go test -count=1 ./...
 
-      - name: Run race detector tests
+      - name: Run race detector tests (CGO_ENABLED=1)
+        env:
+          CGO_ENABLED: "1"
         run: go test -race -count=1 ./...
 
       - name: Run short fuzz smoke checks
