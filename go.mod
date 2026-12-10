@@ -1,6 +1,7 @@
 module proxybridge
 
-go 1.26.0
+go 1.27.0
+toolchain go1.27.5
 
 // Pure-Go build target: CGO_ENABLED=0
 // Direct runtime dependencies:
