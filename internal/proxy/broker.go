@@ -790,14 +790,18 @@ func ConfigureTransportWithOptions(tr *http.Transport, upURL *url.URL, opts Forw
 	if tr.TLSClientConfig == nil {
 		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
-	baseDialer := newProtectedDialer(opts)
+	// Direct (no upstream) connections inspect the actual socket IP in Control.
+	// Upstream proxy sockets are validated separately by validateUpstreamHost and
+	// must not be blocked by the direct-target policy.
+	protectedDialer := newProtectedDialer(opts)
+	plainDialer := newPlainDialer(opts)
 	if upURL == nil {
 		tr.Proxy = nil
-		tr.DialContext = baseDialer.DialContext
+		tr.DialContext = protectedDialer.DialContext
 		return nil
 	}
 	if isSOCKS5Scheme(upURL.Scheme) {
-		dialer, err := socks5DialerWithBase(upURL, baseDialer)
+		dialer, err := socks5DialerWithBase(upURL, plainDialer)
 		if err != nil {
 			return err
 		}
@@ -812,7 +816,7 @@ func ConfigureTransportWithOptions(tr *http.Transport, upURL *url.URL, opts Forw
 		return nil
 	}
 	tr.Proxy = http.ProxyURL(upURL)
-	tr.DialContext = baseDialer.DialContext
+	tr.DialContext = plainDialer.DialContext
 	return nil
 }
 
@@ -838,6 +842,22 @@ func CheckRedirectPolicy(opts ForwarderOptions) func(req *http.Request, via []*h
 		}
 		return nil
 	}
+}
+
+func newPlainDialer(opts ForwarderOptions) *net.Dialer {
+	timeout := opts.DialTimeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	return &net.Dialer{
+		Timeout:   timeout,
+		KeepAlive: 30 * time.Second,
+	}
+}
+
+// NewProtectedDialerForTest exposes the protected dialer for SSRF socket checks in tests.
+func NewProtectedDialerForTest(opts ForwarderOptions) *net.Dialer {
+	return newProtectedDialer(opts)
 }
 
 func newProtectedDialer(opts ForwarderOptions) *net.Dialer {

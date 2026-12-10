@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -363,5 +364,25 @@ func TestForwarderCloseTerminatesHijackedTunnelAndSOCKS5Mux(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("hijacked CONNECT tunnel remained open after Forwarder.Close")
+	}
+}
+
+
+func TestProtectedDialerRejectsActualInternalIPAfterPrecheckPasses(t *testing.T) {
+	opts := proxy.ForwarderOptions{
+		LookupIPs: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+		},
+	}
+	if proxy.IsTargetBlockedWithLookup(context.Background(), "example.com", opts) {
+		t.Fatal("precheck should pass for public lookup result")
+	}
+	dialer := proxy.NewProtectedDialerForTest(opts)
+	_, err := dialer.DialContext(context.Background(), "tcp", "127.0.0.1:80")
+	if err == nil {
+		t.Fatal("expected socket IP rejection")
+	}
+	if !strings.Contains(err.Error(), "blocked") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
