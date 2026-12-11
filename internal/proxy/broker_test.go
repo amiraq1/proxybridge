@@ -518,3 +518,96 @@ func TestProtectedDialerRejectsActualInternalIPAfterPrecheckPasses(t *testing.T)
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+// TestCloudMetadataAddressesStayBlocked pins the cloud metadata endpoints so that no
+// local-policy relaxation can reach them, on the target path or the upstream path.
+func TestCloudMetadataAddressesStayBlocked(t *testing.T) {
+	metadata := []string{
+		"169.254.169.254", // AWS, Azure, GCP, and Oracle IMDS (IPv4)
+		"fd00:ec2::254",   // AWS IMDS (IPv6)
+		"fd20:ce::254",    // GCP IMDS (IPv6-only VMs)
+		"100.100.100.200", // Alibaba Cloud metadata
+
+		// IPv4-mapped IPv6 forms. They are a known way to slip past blocklists
+		// that compare addresses as strings, so they get the same checks.
+		"::ffff:169.254.169.254",
+		"::ffff:100.100.100.200",
+	}
+
+	relaxations := []struct {
+		name string
+		opts proxy.ForwarderOptions
+	}{
+		{"default", proxy.ForwarderOptions{}},
+		{"allow-local-upstream", proxy.ForwarderOptions{AllowLocalUpstream: true}},
+		{"allow-loopback-for-test", proxy.ForwarderOptions{AllowLoopbackForTest: true}},
+		{"allowed-cidrs", proxy.ForwarderOptions{AllowedCIDRs: proxy.ParseCIDRStrings([]string{
+			"169.254.0.0/16", "fd00::/8", "fd20::/20", "100.64.0.0/10",
+		})}},
+		{"all-relaxations", proxy.ForwarderOptions{
+			AllowLocalUpstream:   true,
+			AllowLoopbackForTest: true,
+			AllowedCIDRs: proxy.ParseCIDRStrings([]string{
+				"169.254.169.254/32", "fd00:ec2::254/128", "fd20:ce::254/128", "100.100.100.200/32",
+			}),
+		}},
+	}
+
+	for _, r := range relaxations {
+		for _, raw := range metadata {
+			if !proxy.IsTargetBlockedWithLookup(context.Background(), raw, r.opts) {
+				t.Fatalf("target %s must stay blocked with %s", raw, r.name)
+			}
+			if !proxy.IsTargetBlockedWithLookup(context.Background(), "["+raw+"]", r.opts) {
+				t.Fatalf("bracketed target [%s] must stay blocked with %s", raw, r.name)
+			}
+
+			cred := provider.ResolvedCredential{
+				Track:    provider.TrackHostedProxy,
+				Protocol: provider.ProtocolHTTP,
+				Endpoint: "http://" + net.JoinHostPort(raw, "8080"),
+				Host:     raw,
+				Port:     8080,
+			}
+			fwd, err := proxy.StartForwarder(cred, r.opts)
+			if err == nil {
+				_ = fwd.Close()
+				t.Fatalf("upstream %s must stay blocked with %s", raw, r.name)
+			}
+		}
+	}
+
+	// The metadata DNS names stay blocked even when local upstreams are allowed.
+	for _, host := range []string{"metadata", "metadata.google.internal"} {
+		cred := provider.ResolvedCredential{
+			Track:    provider.TrackHostedProxy,
+			Protocol: provider.ProtocolHTTP,
+			Endpoint: "http://" + host + ":8080",
+			Host:     host,
+			Port:     8080,
+		}
+		fwd, err := proxy.StartForwarder(cred, proxy.ForwarderOptions{AllowLocalUpstream: true})
+		if err == nil {
+			_ = fwd.Close()
+			t.Fatalf("metadata host %s must stay blocked with AllowLocalUpstream", host)
+		}
+	}
+}
+
+// TestAllowLocalUpstreamStillAllowsLocalHosts guards the exception itself.
+func TestAllowLocalUpstreamStillAllowsLocalHosts(t *testing.T) {
+	for _, raw := range []string{"127.0.0.1", "::1", "192.168.1.10", "10.0.0.5"} {
+		cred := provider.ResolvedCredential{
+			Track:    provider.TrackHostedProxy,
+			Protocol: provider.ProtocolHTTP,
+			Endpoint: "http://" + net.JoinHostPort(raw, "8080"),
+			Host:     raw,
+			Port:     8080,
+		}
+		fwd, err := proxy.StartForwarder(cred, proxy.ForwarderOptions{AllowLocalUpstream: true})
+		if err != nil {
+			t.Fatalf("local upstream %s should be allowed: %v", raw, err)
+		}
+		_ = fwd.Close()
+	}
+}

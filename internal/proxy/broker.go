@@ -1101,6 +1101,11 @@ func isUpstreamAddrBlocked(addr netip.Addr, opts ForwarderOptions) bool {
 		return true
 	}
 	addr = addr.Unmap().WithZone("")
+	// Metadata endpoints are checked before the local-upstream exception so that
+	// AllowLocalUpstream cannot reach them through a ULA address.
+	if isCloudMetadataAddr(addr) {
+		return true
+	}
 	if opts.AllowLocalUpstream && (addr.IsLoopback() || addr.IsPrivate()) {
 		return false
 	}
@@ -1160,11 +1165,41 @@ func isUpstreamBlockedWithLookup(ctx context.Context, host string, opts Forwarde
 	return false
 }
 
+// cloudMetadataAddrs lists known cloud metadata endpoints. They stay blocked even
+// when a caller relaxes local address policy (AllowLocalUpstream, AllowedCIDRs, or
+// AllowLoopbackForTest), on both the target and the upstream paths.
+//
+// 100.100.100.200 (Alibaba Cloud) and 169.254.169.254 are also covered by the
+// generic CGNAT and link-local rules; they stay in this list so a future change to
+// those rules cannot silently unblock them.
+var cloudMetadataAddrs = []netip.Addr{
+	netip.MustParseAddr("169.254.169.254"), // AWS, Azure, GCP, and Oracle IMDS (IPv4)
+	netip.MustParseAddr("fd00:ec2::254"),   // AWS IMDS (IPv6, ULA)
+	netip.MustParseAddr("fd20:ce::254"),    // GCP IMDS (IPv6-only VMs, ULA)
+	netip.MustParseAddr("100.100.100.200"), // Alibaba Cloud metadata
+}
+
+func isCloudMetadataAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap().WithZone("")
+	for _, m := range cloudMetadataAddrs {
+		if addr == m {
+			return true
+		}
+	}
+	return false
+}
+
 func isAddrBlocked(addr netip.Addr, opts ForwarderOptions) bool {
 	if !addr.IsValid() {
 		return true
 	}
 	addr = addr.Unmap().WithZone("")
+	if isCloudMetadataAddr(addr) {
+		return true
+	}
 	for _, prefix := range opts.AllowedCIDRs {
 		if prefix.Contains(addr) {
 			return false
