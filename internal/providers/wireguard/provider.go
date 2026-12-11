@@ -140,16 +140,7 @@ func (p *Provider) ImportResource(ctx context.Context, spec provider.ImportSpec)
 	section := ""
 	interfaceSeen := false
 
-	// ResolvedCredential stores PrivateKey as a string, so only a mutable copy of the
-	// parsed key can be zeroed here; immutable source strings may remain until GC.
 	var privKey string
-	var privKeyBytes []byte
-	defer func() {
-		for i := range privKeyBytes {
-			privKeyBytes[i] = 0
-		}
-		privKeyBytes = nil
-	}()
 	var addresses []string
 	var dnsServers []string
 	var mtu int
@@ -226,8 +217,7 @@ func (p *Provider) ImportResource(ctx context.Context, spec provider.ImportSpec)
 				if err := validateWGKey(val); err != nil {
 					return provider.ImportedResource{}, pberrors.NewValidation("invalid Interface.PrivateKey", err)
 				}
-				privKeyBytes = []byte(val)
-				privKey = string(privKeyBytes)
+				privKey = val
 			case "address":
 				parsed, err := parseCIDRList(val)
 				if err != nil {
