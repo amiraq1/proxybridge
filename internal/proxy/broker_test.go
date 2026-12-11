@@ -527,6 +527,11 @@ func TestCloudMetadataAddressesStayBlocked(t *testing.T) {
 		"fd00:ec2::254",   // AWS IMDS (IPv6)
 		"fd20:ce::254",    // GCP IMDS (IPv6-only VMs)
 		"100.100.100.200", // Alibaba Cloud metadata
+
+		// IPv4-mapped IPv6 forms. They are a known way to slip past blocklists
+		// that compare addresses as strings, so they get the same checks.
+		"::ffff:169.254.169.254",
+		"::ffff:100.100.100.200",
 	}
 
 	relaxations := []struct {
