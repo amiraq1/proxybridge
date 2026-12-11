@@ -78,22 +78,28 @@ setup (separate finding). Never auto-delete `vault.enc` and never silently re-in
 
 ### 3.6 Why `setUserAuthenticationRequired` is not adopted
 
-`setUserAuthenticationRequired(true)` ties every unwrap to a recent device or biometric
-authentication. ProxyBridge needs the passphrase when a background session starts, for
-example `proxybridge exec` and an `broker.session_open` request from MCP. There is no
-human present at that moment. Requiring authentication would break those flows, or the
-app would have to cache the passphrase in memory for the whole session, which removes
-the benefit. Key invalidation after a lock-screen change would also lock users out.
+Correction: the earlier reason was wrong. `proxybridge exec` and MCP sessions run in the
+Go binary. They never call Android Keystore.
 
-Decision: do not require user authentication on the KEK in this release. The activity
-already gates unlock behind `BiometricGate`, but that is an app-level check, not a
-Keystore binding.
+The Android app calls `getOrCreatePassphrase()` only from `MainActivity` callbacks that
+run after `BiometricGate.authenticate` succeeds:
 
-**Residual risk:** while the device is unlocked, code that runs in the app process, or an
-attacker with root or a compromised app sandbox, can ask AndroidKeyStore to unwrap the
-passphrase without a new biometric prompt. The KEK still cannot leave the TEE/StrongBox,
-but it is not bound to the user. If the product accepts an interactive-only unlock later,
-this option should be turned on.
+- `MainActivity.kt:102` (confirm challenge)
+- `MainActivity.kt:120` (unlock vault)
+- `MainActivity.kt:169` (approve item)
+
+No service, worker or background receiver calls it. The app has no background Keystore
+use today.
+
+So `setUserAuthenticationRequired(true)` is technically possible for the Android app,
+but it is not part of this design change. It changes the unlock contract: a Keystore
+prompt on every unwrap, and key invalidation after a lock-screen change. That needs a
+product decision and its own tests. The design keeps it as a follow-up option and does
+not claim a technical blocker.
+
+**Residual risk:** the KEK is not bound to the user. While the device is unlocked, code
+in the app process, or an attacker with root, can ask AndroidKeyStore to unwrap the
+passphrase without a new biometric check. BiometricGate is an app-level check only.
 
 ## 4. Test plan
 
