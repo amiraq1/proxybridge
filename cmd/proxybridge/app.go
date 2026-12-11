@@ -53,6 +53,8 @@ type cliOptions struct {
 	baseURL        string
 	actor          string
 	nonInteractive bool
+	// allowLocalUpstream is set by the user only. MCP callers cannot change it.
+	allowLocalUpstream bool
 }
 
 type runtimeDeps struct {
@@ -96,6 +98,7 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 	rootCmd.PersistentFlags().StringVar(&opts.baseURL, "base-url", urnetwork.DefaultBaseURL, "URnetwork API base URL")
 	rootCmd.PersistentFlags().StringVar(&opts.actor, "actor", "cli:local", "Actor identifier recorded in policy and audit logs")
 	rootCmd.PersistentFlags().BoolVar(&opts.nonInteractive, "non-interactive", false, "Treat command as non-interactive (forces approval challenges on write actions)")
+	rootCmd.PersistentFlags().BoolVar(&opts.allowLocalUpstream, "allow-local-upstream", false, "Allow a user-configured upstream proxy on loopback or a private network (targets stay blocked)")
 
 	writeOutput := func(cmdName string, data any, err error, approval *contracts.PendingApproval) contracts.ExitCode {
 		code := pberrors.ExitCodeOf(err)
@@ -161,7 +164,7 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 		svc.RegisterProviderAdapter(urnetwork.NewClient(urnetwork.WithBaseURL(opts.baseURL)))
 		svc.RegisterProviderAdapter(standard.NewProvider())
 		svc.RegisterProviderAdapter(wireguard.NewProvider())
-		broker := proxy.NewBroker(proxy.ForwarderOptions{})
+		broker := proxy.NewBroker(proxy.ForwarderOptions{AllowLocalUpstream: opts.allowLocalUpstream})
 		return &runtimeDeps{
 			store:   store,
 			vault:   vault,
@@ -1181,6 +1184,7 @@ func ExecuteWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) con
 			// in binaries built with -tags testloopback.
 			sessions := proxy.NewSessionManager(proxy.ForwarderOptions{
 				AllowLoopbackForTest: mcpAllowLoopback && allowLoopbackInBuild,
+				AllowLocalUpstream:   opts.allowLocalUpstream,
 			})
 			sessions.SetExpireHook(func(sessionID, proxyID, ownerActor string) {
 				deps.service.RecordAuditEvent(context.Background(), ownerActor, "proxybridge mcp serve", contracts.ScopeWrite, "broker.session_expire", sessionID, "success", map[string]string{

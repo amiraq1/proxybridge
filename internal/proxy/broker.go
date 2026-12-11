@@ -50,9 +50,12 @@ type DNSLookupFunc func(ctx context.Context, host string) ([]netip.Addr, error)
 // ForwarderOptions configures optional test/egress policies for Forwarder and Tester.
 type ForwarderOptions struct {
 	AllowLoopbackForTest bool
-	AllowedCIDRs         []netip.Prefix
-	DialTimeout          time.Duration
-	LookupIPs            DNSLookupFunc
+	// AllowLocalUpstream lets a user-configured upstream proxy use a loopback or
+	// private address. It never changes the target egress policy.
+	AllowLocalUpstream bool
+	AllowedCIDRs       []netip.Prefix
+	DialTimeout        time.Duration
+	LookupIPs          DNSLookupFunc
 }
 
 // Forwarder is an ephemeral, authenticated local HTTP/CONNECT + SOCKS5 proxy bound to 127.0.0.1:0.
@@ -531,7 +534,7 @@ func (f *Forwarder) dialUpstreamConnect(ctx context.Context, target string) (net
 	}
 	defer func() { upURL.User = nil }()
 
-	dialer := newProtectedDialer(f.opts)
+	dialer := newUpstreamDialer(f.opts)
 	if isSOCKS5Scheme(upURL.Scheme) {
 		socksDialer, err := socks5DialerWithBase(upURL, dialer)
 		if err != nil {
@@ -790,17 +793,17 @@ func ConfigureTransportWithOptions(tr *http.Transport, upURL *url.URL, opts Forw
 	if tr.TLSClientConfig == nil {
 		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
-	// All sockets, including upstream proxy sockets, inspect the actual resolved IP
-	// in Control. This keeps the direct and upstream paths on one policy. Upstream
-	// hostnames are also checked by validateUpstreamHost before the first dial.
+	// Targets and upstream proxies use separate dialers. The upstream dialer only
+	// honours AllowLocalUpstream and never relaxes the target policy.
 	protectedDialer := newProtectedDialer(opts)
+	upstreamDialer := newUpstreamDialer(opts)
 	if upURL == nil {
 		tr.Proxy = nil
 		tr.DialContext = protectedDialer.DialContext
 		return nil
 	}
 	if isSOCKS5Scheme(upURL.Scheme) {
-		dialer, err := socks5DialerWithBase(upURL, protectedDialer)
+		dialer, err := socks5DialerWithBase(upURL, upstreamDialer)
 		if err != nil {
 			return err
 		}
@@ -815,7 +818,7 @@ func ConfigureTransportWithOptions(tr *http.Transport, upURL *url.URL, opts Forw
 		return nil
 	}
 	tr.Proxy = http.ProxyURL(upURL)
-	tr.DialContext = protectedDialer.DialContext
+	tr.DialContext = upstreamDialer.DialContext
 	return nil
 }
 
@@ -870,7 +873,7 @@ func newProtectedDialer(opts ForwarderOptions) *net.Dialer {
 }
 
 func validateUpstreamHost(ctx context.Context, host string, opts ForwarderOptions) error {
-	if isTargetBlockedWithLookup(ctx, host, opts) {
+	if isUpstreamBlockedWithLookup(ctx, host, opts) {
 		return pberrors.NewPolicyDenied("upstream proxy host blocked by egress policy")
 	}
 	return nil
@@ -1064,6 +1067,93 @@ func isTargetBlockedWithLookup(ctx context.Context, host string, opts ForwarderO
 	}
 	for _, a := range addrs {
 		if isAddrBlocked(a, opts) {
+			return true
+		}
+	}
+	return false
+}
+
+// newUpstreamDialer checks the resolved IP of upstream proxy sockets. It allows
+// loopback and private IPs only when AllowLocalUpstream is set.
+func newUpstreamDialer(opts ForwarderOptions) *net.Dialer {
+	timeout := opts.DialTimeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	return &net.Dialer{
+		Timeout:   timeout,
+		KeepAlive: 30 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			ap, err := netip.ParseAddrPort(address)
+			if err != nil {
+				return errors.New("proxy: invalid upstream socket IP address")
+			}
+			if isUpstreamAddrBlocked(ap.Addr(), opts) {
+				return pberrors.NewPolicyDenied("upstream socket IP blocked by policy")
+			}
+			return nil
+		},
+	}
+}
+
+func isUpstreamAddrBlocked(addr netip.Addr, opts ForwarderOptions) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	addr = addr.Unmap().WithZone("")
+	if opts.AllowLocalUpstream && (addr.IsLoopback() || addr.IsPrivate()) {
+		return false
+	}
+	return isAddrBlocked(addr, opts)
+}
+
+func isUpstreamHostBlocked(host string, opts ForwarderOptions) bool {
+	if !opts.AllowLocalUpstream {
+		return isTargetBlocked(host, opts)
+	}
+	h := normalizeTargetHost(host)
+	if h == "" || strings.ContainsAny(h, " \t\r\n\x00/\\@?#") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return isUpstreamAddrBlocked(addr, opts)
+	}
+	if isObfuscatedNumericIP(h) {
+		return true
+	}
+	return h == "metadata" || h == "metadata.google.internal" || strings.HasSuffix(h, ".internal")
+}
+
+func isUpstreamBlockedWithLookup(ctx context.Context, host string, opts ForwarderOptions) bool {
+	if isUpstreamHostBlocked(host, opts) {
+		return true
+	}
+	h := normalizeTargetHost(host)
+	if _, err := netip.ParseAddr(h); err == nil {
+		return false
+	}
+
+	lookupCtx, cancel := context.WithTimeout(ctx, dnsLookupTimeout)
+	defer cancel()
+
+	var addrs []netip.Addr
+	var err error
+	if opts.LookupIPs != nil {
+		addrs, err = opts.LookupIPs(lookupCtx, h)
+	} else {
+		ips, lErr := net.DefaultResolver.LookupIPAddr(lookupCtx, h)
+		err = lErr
+		for _, ip := range ips {
+			if a, ok := netip.AddrFromSlice(ip.IP); ok {
+				addrs = append(addrs, a)
+			}
+		}
+	}
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if isUpstreamAddrBlocked(a, opts) {
 			return true
 		}
 	}

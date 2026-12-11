@@ -25,7 +25,7 @@ func TestForwarderRejectsUnauthenticatedCONNECT(t *testing.T) {
 		Password: "CANARY_UNAUTH_CONNECT_PASS",
 	}
 
-	fwd, err := proxy.StartForwarder(cred, proxy.ForwarderOptions{AllowLoopbackForTest: true})
+	fwd, err := proxy.StartForwarder(cred, proxy.ForwarderOptions{AllowLoopbackForTest: true, AllowLocalUpstream: true})
 	if err != nil {
 		t.Fatalf("StartForwarder failed: %v", err)
 	}

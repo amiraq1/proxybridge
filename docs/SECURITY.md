@@ -45,7 +45,9 @@ Even if the child command leaks its own environment, only a short-lived, termina
 
 ### 3.1a Upstream target resolution limitation
 
-When a request uses an upstream proxy, the final target hostname and IP are resolved by that upstream proxy. ProxyBridge validates the target hostname locally before sending it and validates the upstream proxy host, but it cannot inspect or pin the upstream-resolved socket IP. DNS rebinding of an upstream target is therefore limited by upstream proxy behavior; the direct (no-upstream) path uses `net.Dialer.Control` to inspect the actual socket IP.
+When a request uses an upstream proxy, the final target hostname and IP are resolved by that upstream proxy. ProxyBridge validates the target hostname locally before sending it and validates the upstream proxy host, but it cannot inspect or pin the upstream-resolved socket IP. DNS rebinding of an upstream target is therefore limited by upstream proxy behavior; both the direct and the upstream socket paths use `net.Dialer.Control` to inspect the actual socket IP.
+
+An upstream proxy on a loopback or private address needs the user flag `--allow-local-upstream`. This flag only relaxes the upstream socket check. It never relaxes target checks, and an MCP caller cannot set it.
 
 ### 3.1b WireGuard private key lifetime (limitation)
 
