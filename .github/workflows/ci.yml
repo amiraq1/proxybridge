@@ -19,7 +19,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27.x"
+          go-version: "1.27.5"
           cache: true
 
       - name: Verify gofmt formatting
@@ -46,7 +46,9 @@ jobs:
           CGO_ENABLED: "0"
         run: go test -count=1 ./...
 
-      - name: Run race detector tests
+      - name: Run race detector tests (CGO_ENABLED=1)
+        env:
+          CGO_ENABLED: "1"
         run: go test -race -count=1 ./...
 
       - name: Run short fuzz smoke checks
@@ -89,7 +91,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27.x"
+          go-version: "1.27.5"
           cache: true
 
       - name: Run go vet (CGO_ENABLED=0)
@@ -137,7 +139,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27.x"
+          go-version: "1.27.5"
           cache: true
 
       - name: Build pure-Go binary (CGO_ENABLED=0)

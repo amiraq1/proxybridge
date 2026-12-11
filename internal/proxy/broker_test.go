@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -94,7 +95,7 @@ func TestForwarderAuthAndConnectivityAndExec(t *testing.T) {
 		Password: upstreamSecret,
 	}
 
-	broker := proxy.NewBroker(proxy.ForwarderOptions{AllowLoopbackForTest: true})
+	broker := proxy.NewBroker(proxy.ForwarderOptions{AllowLoopbackForTest: true, AllowLocalUpstream: true})
 
 	// 1. Connectivity test returns sanitized exit IP without exposing credentials.
 	report, err := broker.TestConnectivity(context.Background(), cred, targetSrv.URL)
@@ -106,7 +107,7 @@ func TestForwarderAuthAndConnectivityAndExec(t *testing.T) {
 	}
 
 	// 2. Ephemeral local forwarder rejects unauthenticated requests (407) and works with session auth.
-	fwd, err := proxy.StartForwarder(cred, proxy.ForwarderOptions{AllowLoopbackForTest: true})
+	fwd, err := proxy.StartForwarder(cred, proxy.ForwarderOptions{AllowLoopbackForTest: true, AllowLocalUpstream: true})
 	if err != nil {
 		t.Fatalf("StartForwarder failed: %v", err)
 	}
@@ -238,6 +239,7 @@ func TestForwarderCloseTerminatesHijackedTunnelAndSOCKS5Mux(t *testing.T) {
 
 	fwd, err := proxy.StartForwarder(cred, proxy.ForwarderOptions{
 		AllowLoopbackForTest: true,
+		AllowLocalUpstream:   true,
 		DialTimeout:          2 * time.Second,
 	})
 	if err != nil {
@@ -363,5 +365,156 @@ func TestForwarderCloseTerminatesHijackedTunnelAndSOCKS5Mux(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("hijacked CONNECT tunnel remained open after Forwarder.Close")
+	}
+}
+
+func TestUpstreamLoopbackGETAndCONNECT(t *testing.T) {
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "upstream-loopback-ok")
+	}))
+	defer targetSrv.Close()
+
+	const upstreamPass = "CANARY_LOOPBACK_UPSTREAM_PASS"
+	upstream := startMockUpstreamProxy(t, "ur_user", upstreamPass)
+	defer upstream.Close()
+	upURL, _ := url.Parse(upstream.URL)
+	cred := provider.ResolvedCredential{
+		Track:    provider.TrackHostedProxy,
+		Protocol: provider.ProtocolHTTP,
+		Endpoint: upstream.URL,
+		Host:     upURL.Hostname(),
+		Username: "ur_user",
+		Password: upstreamPass,
+	}
+
+	// An upstream on 127.0.0.1 must be rejected when loopback is not allowed.
+	if blockedFwd, err := proxy.StartForwarder(cred, proxy.ForwarderOptions{DialTimeout: 2 * time.Second}); err == nil {
+		_ = blockedFwd.Close()
+		t.Fatal("expected loopback upstream to be rejected by policy")
+	}
+
+	fwd, err := proxy.StartForwarder(cred, proxy.ForwarderOptions{
+		AllowLoopbackForTest: true,
+		AllowLocalUpstream:   true,
+		DialTimeout:          2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartForwarder failed: %v", err)
+	}
+	defer func() { _ = fwd.Close() }()
+
+	// 1. Plain HTTP GET through the loopback upstream proxy.
+	localURL, _ := url.Parse(fwd.LocalProxyURL())
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(localURL)}}
+	resp, err := client.Get(targetSrv.URL)
+	if err != nil {
+		t.Fatalf("GET via loopback upstream failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "upstream-loopback-ok" {
+		t.Fatalf("unexpected GET result: status=%d body=%q", resp.StatusCode, string(body))
+	}
+
+	// 2. CONNECT tunnel through the same loopback upstream proxy.
+	conn, err := net.Dial("tcp", fwd.Addr())
+	if err != nil {
+		t.Fatalf("dial forwarder failed: %v", err)
+	}
+	defer conn.Close()
+	sUser, sPass := fwd.SessionCredentials()
+	tok := base64.StdEncoding.EncodeToString([]byte(sUser + ":" + sPass))
+	tURL, _ := url.Parse(targetSrv.URL)
+	_, _ = io.WriteString(conn, "CONNECT "+tURL.Host+" HTTP/1.1\r\nHost: "+tURL.Host+"\r\nProxy-Authorization: Basic "+tok+"\r\n\r\n")
+	br := bufio.NewReader(conn)
+	cResp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil || cResp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT via loopback upstream failed: resp=%+v err=%v", cResp, err)
+	}
+	_, _ = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: "+tURL.Host+"\r\nConnection: close\r\n\r\n")
+	tunnelResp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("read tunnel response failed: %v", err)
+	}
+	tunnelBody, _ := io.ReadAll(tunnelResp.Body)
+	_ = tunnelResp.Body.Close()
+	if string(tunnelBody) != "upstream-loopback-ok" {
+		t.Fatalf("unexpected CONNECT body: %q", string(tunnelBody))
+	}
+}
+
+func TestAllowLocalUpstreamDoesNotAllowInternalTargets(t *testing.T) {
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "must-not-be-reached")
+	}))
+	defer targetSrv.Close()
+
+	upstream := startMockUpstreamProxy(t, "ur_user", "CANARY_LOCAL_UPSTREAM_ONLY")
+	defer upstream.Close()
+	upURL, _ := url.Parse(upstream.URL)
+	cred := provider.ResolvedCredential{
+		Track:    provider.TrackHostedProxy,
+		Protocol: provider.ProtocolHTTP,
+		Endpoint: upstream.URL,
+		Host:     upURL.Hostname(),
+		Username: "ur_user",
+		Password: "CANARY_LOCAL_UPSTREAM_ONLY",
+	}
+
+	fwd, err := proxy.StartForwarder(cred, proxy.ForwarderOptions{
+		AllowLocalUpstream: true,
+		DialTimeout:        2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartForwarder failed: %v", err)
+	}
+	defer func() { _ = fwd.Close() }()
+
+	localURL, _ := url.Parse(fwd.LocalProxyURL())
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(localURL)}}
+	resp, err := client.Get(targetSrv.URL)
+	if err != nil {
+		t.Fatalf("GET request error: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for internal target with AllowLocalUpstream, got %d", resp.StatusCode)
+	}
+
+	conn, err := net.Dial("tcp", fwd.Addr())
+	if err != nil {
+		t.Fatalf("dial forwarder failed: %v", err)
+	}
+	defer conn.Close()
+	sUser, sPass := fwd.SessionCredentials()
+	tok := base64.StdEncoding.EncodeToString([]byte(sUser + ":" + sPass))
+	tURL, _ := url.Parse(targetSrv.URL)
+	_, _ = io.WriteString(conn, "CONNECT "+tURL.Host+" HTTP/1.1\r\nHost: "+tURL.Host+"\r\nProxy-Authorization: Basic "+tok+"\r\n\r\n")
+	cResp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatalf("read CONNECT response failed: %v", err)
+	}
+	_ = cResp.Body.Close()
+	if cResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for internal CONNECT target with AllowLocalUpstream, got %d", cResp.StatusCode)
+	}
+}
+
+func TestProtectedDialerRejectsActualInternalIPAfterPrecheckPasses(t *testing.T) {
+	opts := proxy.ForwarderOptions{
+		LookupIPs: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+		},
+	}
+	if proxy.IsTargetBlockedWithLookup(context.Background(), "example.com", opts) {
+		t.Fatal("precheck should pass for public lookup result")
+	}
+	dialer := proxy.NewProtectedDialerForTest(opts)
+	_, err := dialer.DialContext(context.Background(), "tcp", "127.0.0.1:80")
+	if err == nil {
+		t.Fatal("expected socket IP rejection")
+	}
+	if !strings.Contains(err.Error(), "blocked") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }

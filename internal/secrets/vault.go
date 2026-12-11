@@ -713,6 +713,10 @@ func readVaultFileWithInfo(path string) (*vaultDocument, os.FileInfo, error) {
 		doc.KDF.KeyLen != masterKeyLen {
 		return nil, nil, ErrVaultCorrupted
 	}
+	salt, err := base64.StdEncoding.DecodeString(doc.KDF.SaltB64)
+	if err != nil || len(salt) < defaultSaltLen || len(salt) > maxSaltLen {
+		return nil, nil, ErrVaultCorrupted
+	}
 	if doc.Entries == nil {
 		doc.Entries = make(map[string]encryptedRecord)
 	}
@@ -764,7 +768,7 @@ func writeVaultFileAtomic(path string, doc *vaultDocument) error {
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("secrets: close temp vault file: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := renameVaultFile(tmpPath, path); err != nil {
 		return fmt.Errorf("secrets: rename vault file: %w", err)
 	}
 	if err := os.Chmod(path, 0o600); err != nil {

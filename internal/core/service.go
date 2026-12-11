@@ -27,6 +27,7 @@ type Service struct {
 	audit     AuditLogger
 	vault     SecretVault
 	sanitizer Sanitizer
+	// providers is populated during startup before serving requests; it is not mutated concurrently.
 	providers map[string]provider.Provider
 	now       func() time.Time
 }
@@ -54,6 +55,7 @@ func NewService(
 
 // RegisterProviderAdapter registers a provider implementation by its Kind().
 func (s *Service) RegisterProviderAdapter(p provider.Provider) {
+	// Registration happens only during process startup, before the service is used.
 	if p == nil {
 		return
 	}
