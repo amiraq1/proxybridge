@@ -47,6 +47,10 @@ Even if the child command leaks its own environment, only a short-lived, termina
 
 When a request uses an upstream proxy, the final target hostname and IP are resolved by that upstream proxy. ProxyBridge validates the target hostname locally before sending it and validates the upstream proxy host, but it cannot inspect or pin the upstream-resolved socket IP. DNS rebinding of an upstream target is therefore limited by upstream proxy behavior; the direct (no-upstream) path uses `net.Dialer.Control` to inspect the actual socket IP.
 
+### 3.1b WireGuard private key lifetime (limitation)
+
+`provider.ResolvedCredential.PrivateKey` and `provider.ImportedResource.Credential` are Go `string` values. A string cannot be overwritten, so the imported WireGuard private key cannot be zeroed in place. The parsed key and its copies live until the garbage collector reclaims them. Changing this needs a `[]byte` credential field and changes to the provider interface, the store and the Android bridge. This release keeps the `string` interface and accepts this limit. Other sensitive byte slices (vault keys, passphrases, import payloads) are still zeroed.
+
 ### 3.2 MCP Server (`proxybridge mcp serve`)
 
 - **Transport Isolation:** Reads newline-delimited JSON-RPC 2.0 on `stdin` and writes **only** JSON-RPC 2.0 frames to `stdout`; operational messages go strictly to `stderr`. Unknown JSON fields are rejected (`DisallowUnknownFields`), and frames above `2 MiB` terminate cleanly.
