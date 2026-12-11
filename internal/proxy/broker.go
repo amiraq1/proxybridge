@@ -790,18 +790,17 @@ func ConfigureTransportWithOptions(tr *http.Transport, upURL *url.URL, opts Forw
 	if tr.TLSClientConfig == nil {
 		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
-	// Direct (no upstream) connections inspect the actual socket IP in Control.
-	// Upstream proxy sockets are validated separately by validateUpstreamHost and
-	// must not be blocked by the direct-target policy.
+	// All sockets, including upstream proxy sockets, inspect the actual resolved IP
+	// in Control. This keeps the direct and upstream paths on one policy. Upstream
+	// hostnames are also checked by validateUpstreamHost before the first dial.
 	protectedDialer := newProtectedDialer(opts)
-	plainDialer := newPlainDialer(opts)
 	if upURL == nil {
 		tr.Proxy = nil
 		tr.DialContext = protectedDialer.DialContext
 		return nil
 	}
 	if isSOCKS5Scheme(upURL.Scheme) {
-		dialer, err := socks5DialerWithBase(upURL, plainDialer)
+		dialer, err := socks5DialerWithBase(upURL, protectedDialer)
 		if err != nil {
 			return err
 		}
@@ -816,7 +815,7 @@ func ConfigureTransportWithOptions(tr *http.Transport, upURL *url.URL, opts Forw
 		return nil
 	}
 	tr.Proxy = http.ProxyURL(upURL)
-	tr.DialContext = plainDialer.DialContext
+	tr.DialContext = protectedDialer.DialContext
 	return nil
 }
 
@@ -841,17 +840,6 @@ func CheckRedirectPolicy(opts ForwarderOptions) func(req *http.Request, via []*h
 			return pberrors.NewPolicyDenied("redirect target blocked by egress policy")
 		}
 		return nil
-	}
-}
-
-func newPlainDialer(opts ForwarderOptions) *net.Dialer {
-	timeout := opts.DialTimeout
-	if timeout <= 0 {
-		timeout = 15 * time.Second
-	}
-	return &net.Dialer{
-		Timeout:   timeout,
-		KeepAlive: 30 * time.Second,
 	}
 }
 
