@@ -76,6 +76,25 @@ Migration runs once and is idempotent. On any failure, keep v1 and stay on the c
 Document that a lost KEK means a lost passphrase. Offer an explicit recovery-code export at
 setup (separate finding). Never auto-delete `vault.enc` and never silently re-init.
 
+### 3.6 Why `setUserAuthenticationRequired` is not adopted
+
+`setUserAuthenticationRequired(true)` ties every unwrap to a recent device or biometric
+authentication. ProxyBridge needs the passphrase when a background session starts, for
+example `proxybridge exec` and an `broker.session_open` request from MCP. There is no
+human present at that moment. Requiring authentication would break those flows, or the
+app would have to cache the passphrase in memory for the whole session, which removes
+the benefit. Key invalidation after a lock-screen change would also lock users out.
+
+Decision: do not require user authentication on the KEK in this release. The activity
+already gates unlock behind `BiometricGate`, but that is an app-level check, not a
+Keystore binding.
+
+**Residual risk:** while the device is unlocked, code that runs in the app process, or an
+attacker with root or a compromised app sandbox, can ask AndroidKeyStore to unwrap the
+passphrase without a new biometric prompt. The KEK still cannot leave the TEE/StrongBox,
+but it is not bound to the user. If the product accepts an interactive-only unlock later,
+this option should be turned on.
+
 ## 4. Test plan
 
 Unit tests with fake cipher and blob store:
