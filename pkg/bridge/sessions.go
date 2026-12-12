@@ -187,7 +187,7 @@ func (b *Bridge) StartProxySessionJSON(proxyID, optionsJSON string) string {
 		"expires_at":   sess.expiresAt.UTC().Format(time.RFC3339),
 		"capabilities": map[string]any{
 			"socket_protection": sess.protected,
-			"udp_associate":     true,
+			"udp_associate":     fwd.SupportsUDPAssociate(),
 		},
 	}, nil, nil)
 }

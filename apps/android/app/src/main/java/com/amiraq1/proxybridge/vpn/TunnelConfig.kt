@@ -23,6 +23,7 @@ data class TunnelConfig(
      */
     val routes: List<Route> = emptyList(),
     val blocking: Boolean = true,
+    val proxyId: String = "",
 ) {
     data class Route(val address: String, val prefixLength: Int) {
         fun coversLoopback(): Boolean {
