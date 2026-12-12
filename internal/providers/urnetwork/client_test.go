@@ -156,6 +156,8 @@ func TestCreateHostedProxyCountryCode(t *testing.T) {
 		{"default", "", "us"},
 		{"uppercase", "DE", "de"},
 		{"trimmed_mixed_case", "  Jp ", "jp"},
+		{"regional_location", "de-fra", "de"},
+		{"regional_location_underscore", "us-east", "us"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			authClientCalled := false

@@ -16,6 +16,12 @@ func normalizeCountryCodeOrDefault(raw string) string {
 	if code == "" {
 		return defaultCountryCode
 	}
+	for _, separator := range []string{"-", "_", "."} {
+		if index := strings.Index(code, separator); index >= 0 {
+			code = code[:index]
+			break
+		}
+	}
 	return code
 }
 
