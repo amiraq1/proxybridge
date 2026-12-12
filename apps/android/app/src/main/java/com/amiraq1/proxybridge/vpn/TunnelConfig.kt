@@ -10,7 +10,9 @@ data class TunnelConfig(
     val mtu: Int = 1500,
     val ipv4Address: String = "10.10.10.2",
     val ipv4PrefixLength: Int = 32,
-    val ipv6Address: String? = null,
+    val proxyId: String = "",
+    // Real sessions install ::/0; diagnostics have no IPv6 route.
+    val ipv6Address: String? = if (proxyId.isNotEmpty()) "fd00::2" else null,
     val ipv6PrefixLength: Int = 128,
     val dnsServers: List<String> = emptyList(),
     /**
@@ -23,7 +25,6 @@ data class TunnelConfig(
      */
     val routes: List<Route> = emptyList(),
     val blocking: Boolean = true,
-    val proxyId: String = "",
 ) {
     data class Route(val address: String, val prefixLength: Int) {
         fun coversLoopback(): Boolean {
