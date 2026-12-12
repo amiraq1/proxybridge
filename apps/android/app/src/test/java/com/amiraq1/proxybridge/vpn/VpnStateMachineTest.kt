@@ -43,6 +43,20 @@ class VpnStateMachineTest {
 class VpnSessionManagerTest {
 
     @Test
+    fun onlyRealSessionsGetAnIpv6TunAddress() {
+        fun approvedConfig(id: String): TunnelConfig {
+            val manager = VpnSessionManager()
+            manager.onPermissionRequested(id)
+            return requireNotNull(manager.takeApprovedConfig(listOf("px_1")))
+        }
+
+        val real = approvedConfig("px_1")
+        assertEquals("fd00::2", real.ipv6Address)
+        assertEquals(128, real.ipv6PrefixLength)
+        assertEquals(null, approvedConfig("").ipv6Address)
+    }
+
+    @Test
     fun consentStartsOnlyTheRequestedProxyOnce() {
         val manager = VpnSessionManager()
         manager.onPermissionRequested("px_2")
