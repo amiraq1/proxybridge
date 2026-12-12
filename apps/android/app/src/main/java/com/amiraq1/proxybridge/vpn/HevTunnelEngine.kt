@@ -103,12 +103,14 @@ class HevTunnelEngine internal constructor(
         }
     }
 
-    override fun stop() = synchronized(lock) {
-        if (running || runCatching { nativeBridge.isRunning() }.getOrDefault(false)) {
-            runCatching { nativeBridge.stop() }
+    override fun stop() {
+        synchronized(lock) {
+            if (running || runCatching { nativeBridge.isRunning() }.getOrDefault(false)) {
+                runCatching { nativeBridge.stop() }
+            }
+            running = false
+            configFile.delete()
         }
-        running = false
-        configFile.delete()
     }
 
     override val isRunning: Boolean
