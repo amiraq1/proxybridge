@@ -133,6 +133,27 @@ class ProxyBridgeRepositoryTest {
         override fun diagnosticsHistoryJSON(proxyId: String, limit: Long): String = """{"schema_version":"$SCHEMA_VERSION","ok":true,"data":[]}"""
         override fun listApprovalsJSON(statusFilter: String): String = """{"schema_version":"$SCHEMA_VERSION","ok":true,"data":[]}"""
 
+                override fun approveRequestJSON(approvalId: String, note: String): String = """
+            {
+              "schema_version": "$SCHEMA_VERSION",
+              "ok": true,
+              "data": {
+                "approval_id": "$approvalId",
+                "action": "provider.add",
+                "scope": "write",
+                "target_ref": "urnetwork",
+                "params_hash": "abc123def456",
+                "requested_by": "android:local",
+                "status": "approved",
+                "created_at": "2026-12-08T10:00:00Z",
+                "expires_at": "2026-12-08T10:15:00Z",
+                "decision_note": "$note"
+              }
+            }
+        """.trimIndent()
+
+        override fun denyRequestJSON(approvalId: String, note: String): String = ""
+
         // Moved outside the verifyAuditJSON string as real overrides.
         override fun setSocketProtector(protector: bridge.SocketProtector) {}
 

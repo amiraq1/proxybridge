@@ -1651,34 +1651,37 @@ func (s *Service) loadProxyCredential(ctx context.Context, proxyID string) (prov
 	if err != nil {
 		return provider.ResolvedCredential{}, nil, pberrors.NewGeneral("failed to query proxy", err)
 	}
-	if px == nil {
-		return provider.ResolvedCredential{}, nil, pberrors.NewNotFound("proxy not found")
-	}
-	if px.Status == "deleted" {
-		return provider.ResolvedCredential{}, nil, pberrors.NewValidation("proxy is deleted", nil)
-	}
-	if px.CredRef == "" {
-		return provider.ResolvedCredential{}, nil, pberrors.NewNotFound("proxy has no stored credential reference")
-	}
-	if s.vault == nil || !s.vault.IsUnlocked() {
-		return provider.ResolvedCredential{}, nil, pberrors.NewVaultLocked("secret vault is locked")
-	}
-
-	raw, err := s.vault.Get(ctx, px.CredRef)
-	if err != nil {
-		return provider.ResolvedCredential{}, nil, pberrors.NewGeneral("failed to load proxy credential from vault", err)
-	}
-	defer func() {
-		for i := range raw {
-			raw[i] = 0
+	if px != nil {
+		if px.Status == "deleted" {
+			return provider.ResolvedCredential{}, nil, pberrors.NewValidation("proxy is deleted", nil)
 		}
-	}()
+		if px.CredRef == "" {
+			return provider.ResolvedCredential{}, nil, pberrors.NewNotFound("proxy has no stored credential reference")
+		}
+		if s.vault == nil || !s.vault.IsUnlocked() {
+			return provider.ResolvedCredential{}, nil, pberrors.NewVaultLocked("secret vault is locked")
+		}
 
-	var cred provider.ResolvedCredential
-	if err := json.Unmarshal(raw, &cred); err != nil {
-		return provider.ResolvedCredential{}, nil, pberrors.NewGeneral("stored proxy credential format invalid", err)
+		raw, err := s.vault.Get(ctx, px.CredRef)
+		if err != nil {
+			return provider.ResolvedCredential{}, nil, pberrors.NewGeneral("failed to load proxy credential from vault", err)
+		}
+		defer func() {
+			for i := range raw {
+				raw[i] = 0
+			}
+		}()
+
+		var cred provider.ResolvedCredential
+		if err := json.Unmarshal(raw, &cred); err != nil {
+			return provider.ResolvedCredential{}, nil, pberrors.NewGeneral("stored proxy credential format invalid", err)
+		}
+		return cred, px, nil
 	}
-	return cred, px, nil
+
+	// Proxy not found in registry returns NotFound; a nonexistent proxy must not
+	// silently fall back to a default credential.
+	return provider.ResolvedCredential{}, nil, pberrors.NewNotFound("proxy not found")
 }
 
 func (s *Service) reconcileHostedProxy(ctx context.Context, adapter provider.Provider, auth provider.AuthMaterial, corrTag string) (*provider.RemoteHostedProxy, error) {

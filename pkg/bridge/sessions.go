@@ -62,11 +62,19 @@ const (
 // StartProxySessionJSON starts a local authenticated proxy session for
 // proxyID and returns only local session credentials (RFC-004 §4).
 // Provider credentials never cross into Kotlin.
+// The final insert is atomic under sessionsMu: re-checks duplicate proxyID and
+// checks the accepting flag set by Lock()/Close() before inserting, so no new
+// session can be started after Lock/Close begins draining.
+//
+// Sessions timer is created synchronously (see createSessionTimer) so that
+// sess.timer is valid before the session is published in the map, and only
+// sess.timer is touched under sessionsMu (stopSession/stopAll drain under
+// sessionsMu, capture timer, stop it after unlocking).
 func (b *Bridge) StartProxySessionJSON(proxyID, optionsJSON string) string {
 	// Step 1: Quick closed check under b.mu.RLock (not sessionsMu, to avoid deadlock
 	// with the later sessionsMu acquisition pattern).
 	b.mu.RLock()
-	if b.closed {
+	if b == nil || b.closed {
 		b.mu.RUnlock()
 		return marshalEnvelope("proxy session start", nil, errors.New("bridge is closed"), nil)
 	}
@@ -89,8 +97,7 @@ func (b *Bridge) StartProxySessionJSON(proxyID, optionsJSON string) string {
 		}
 	}
 
-	// Step 2: Use sessionsMu for all session+protector operations (no b.mu involved,
-	// avoiding the deadlock from the original code which did acquireRead then b.mu.Lock()).
+	// Step 2: Use sessionsMu for all session+protector operations.
 	b.sessionsMu.Lock()
 
 	// Check duplicate proxyID under sessionsMu
@@ -134,10 +141,16 @@ func (b *Bridge) StartProxySessionJSON(proxyID, optionsJSON string) string {
 		expiresAt: now.Add(ttl),
 		protected: protector != nil,
 	}
+	// Create timer synchronously before publishing the session in the map.
+	// This avoids the goroutine leak from reapSession and ensures sess.timer
+	// is valid before the session is visible in b.sessions, and only sess.timer
+	// is touched under sessionsMu (stopSession/stopAll drain under sessionsMu).
+	sess.timer = b.createSessionTimer(sess)
 
 	// Step 4: Re-check under sessionsMu after StartForwarder returns and before inserting
 	// the session. This prevents TOCTOU: the bridge could be closed or the proxyID could
-	// have become duplicate during the forwarder startup.
+	// have become duplicate during the forwarder startup. Also check the accepting
+	// flag guarded by sessionsMu that Lock()/Close() set before draining.
 	b.sessionsMu.Lock()
 
 	// Re-check duplicate proxyID
@@ -150,28 +163,20 @@ func (b *Bridge) StartProxySessionJSON(proxyID, optionsJSON string) string {
 		}
 	}
 
-	// Re-check bridge closed flag.
-	// Issue requirement: read b.closed under b.mu.RLock briefly, NOT while holding sessionsMu.
-	// So we release sessionsMu, check b.mu.RLock, then re-acquire sessionsMu.
-	b.sessionsMu.Unlock()
-
-	b.mu.RLock()
-	isClosed := b.closed
-	b.mu.RUnlock()
-
-	if isClosed {
-		// Already closed after forwarder started; clean up.
+	// Check accepting flag: Lock()/Close() set accepting=false under sessionsMu
+	// before draining, so no new session can insert after they begin draining.
+	if !b.accepting {
+		b.sessionsMu.Unlock()
 		_ = fwd.Close()
 		return marshalEnvelope("proxy session start", nil,
-			errors.New("bridge is closed"), nil)
+			errors.New("bridge is not accepting new sessions"), nil)
 	}
 
-	// Step 5: Insert session under sessionsMu
-	b.sessionsMu.Lock()
+	// Step 5: Insert session under sessionsAtomically
 	b.sessions[sess.id] = sess
 	b.sessionsMu.Unlock()
 
-	go b.reapSession(sess)
+	// Do NOT start a goroutine; the timer was created synchronously above.
 
 	user, pass := fwd.SessionCredentials()
 	return marshalEnvelope("proxy session start", map[string]any{
@@ -187,13 +192,14 @@ func (b *Bridge) StartProxySessionJSON(proxyID, optionsJSON string) string {
 	}, nil, nil)
 }
 
-func (b *Bridge) reapSession(sess *proxySession) {
-	// Use time.AfterFunc instead of time.NewTimer to avoid goroutine leak.
-	// The timer is stored in the session and stopped in stopSession/stopAll.
-	timer := time.AfterFunc(time.Until(sess.expiresAt), func() {
+// reapSession creates a synchronous TTL timer for the session.
+// The timer is stored in sess.timer before the session is published in the map,
+// and is only touched under sessionsMu (stopSession/stopAll drain under sessionsMu,
+// capture timer, stop it after unlocking).
+func (b *Bridge) createSessionTimer(sess *proxySession) *time.Timer {
+	return time.AfterFunc(time.Until(sess.expiresAt), func() {
 		_ = b.stopSession(sess.id)
 	})
-	sess.timer = timer
 }
 
 func (b *Bridge) stopSession(sessionID string) bool {
@@ -205,16 +211,16 @@ func (b *Bridge) stopSession(sessionID string) bool {
 		b.sessionsMu.Unlock()
 		return false
 	}
+	// Capture timer under sessionsMu, stop after unlocking to avoid holding
+	// the lock across potentially-blocking timer operations.
+	timer := sess.timer
+	sess.timer = nil
 	b.sessionsMu.Unlock()
-	if !ok {
-		return false
+	// Stop the timer after unlocking.
+	if timer != nil {
+		timer.Stop()
 	}
 	_ = sess.forwarder.Close()
-	// Stop the timer if it's still running.
-	if sess.timer != nil {
-		sess.timer.Stop()
-		sess.timer = nil
-	}
 	return true
 }
 
@@ -244,50 +250,11 @@ func (b *Bridge) ProxySessionStatusJSON(sessionID string) string {
 	}, nil, nil)
 }
 
-// stopAllSessionsLocked iterates sessions and closes forwarders.
-// It must be called with b.mu and sessionsMu already held (by Lock/Close paths).
-// The caller holds b.mu, then sessionsMu; this method assumes sessionsMu is held
-// and does not re-acquire it, to avoid deadlock with sync.Mutex non-reentrancy.
-func (b *Bridge) stopAllSessionsLocked() {
-	// Collect forwarder IDs under sessionsMu, close after releasing.
-	// We iterate while holding sessionsMu; the caller (Lock/Close) has b.mu + sessionsMu.
-	ids := make([]string, 0, len(b.sessions))
-	for id := range b.sessions {
-		ids = append(ids, id)
-	}
-	// Release sessionsMu while closing forwarders, then re-acquire to delete entries.
-	// This avoids holding sessionsMu across the potentially-blocking forwarder.Close().
-	for _, id := range ids {
-		if s, ok := b.sessions[id]; ok {
-			_ = s.forwarder.Close()
-			b.sessionsMu.Lock()
-			delete(b.sessions, id)
-			b.sessionsMu.Unlock()
-		}
-	}
-}
-
-// stopAll collects forwarders under sessionsMu, closes after releasing.
-// This is called from Lock() and Close() which hold b.mu, then sessionsMu.
-// All session timers are stopped before closing forwarders.
-func (b *Bridge) stopAll() {
-	b.sessionsMu.Lock()
-	items := make([]*proxySession, 0, len(b.sessions))
-	for id, s := range b.sessions {
-		items = append(items, s)
-		delete(b.sessions, id)
-	}
-	b.sessionsMu.Unlock()
-
-	for _, s := range items {
-		if s.timer != nil {
-			s.timer.Stop()
-		}
-		_ = s.forwarder.Close()
-	}
-}
-
 // Bridge start/stop consistency:
-// - Lock()/Close() hold b.mu, then acquire sessionsMu.
-// - StartProxySessionJSON uses sessionsMu independently, never holds b.mu while holding sessionsMu.
-// - stopAllSessionsLocked takes sessionsMu itself (called after b.mu is acquired by Lock/Close).
+// - Lock()/Close() drain all sessions inline (collect+delete under sessionsMu,
+//   then stop timers and close forwarders outside the lock) to avoid deadlock
+//   with Go's non-reentrant Mutex and to prevent TOCTOU races.
+// - StartProxySessionJSON uses sessionsMu independently, never holds b.mu
+//   while holding sessionsMu.
+// - The accepting flag (set by Lock()/Close() under sessionsMu) prevents new
+//   session insertion when the bridge is locked or closed.

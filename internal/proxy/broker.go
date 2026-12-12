@@ -63,10 +63,9 @@ type ForwarderOptions struct {
 	LookupIPs          DNSLookupFunc
 }
 
-// SocketProtector protects an upstream socket from VPN routing before
-// connect (RFC-004 ADR-1). Returning false refuses the connection; no
-// unprotected attempt is ever made. Implemented by Kotlin via
-// VpnService.protect(fd) on Android.
+// SocketProtector is implemented by Kotlin (VpnService.protect) and
+// called synchronously by Go before every upstream connect (ADR-1).
+// gomobile-compatible: single method, primitive types.
 type SocketProtector interface {
 	Protect(fd int) bool
 }
