@@ -402,6 +402,8 @@ func (c *Client) CreateHostedProxy(ctx context.Context, auth provider.AuthMateri
 		desc = cleanLabel + " [" + spec.CorrelationTag + "]"
 	}
 
+	countryCode := normalizeCountryCodeOrDefault(policy.SanitizeProviderText(spec.LocationCode))
+
 	reqBody := AuthClientRequest{
 		Description: desc,
 		DeviceName:  spec.CorrelationTag,
@@ -409,7 +411,9 @@ func (c *Client) CreateHostedProxy(ctx context.Context, auth provider.AuthMateri
 		ProxyConfig: &ProxyConfig{
 			ProxyType:  string(spec.Protocol),
 			UniqueExit: spec.UniqueExit,
-			Location:   policy.SanitizeProviderText(spec.LocationCode),
+			InitialDeviceState: &InitialDeviceState{
+				CountryCode: countryCode,
+			},
 		},
 	}
 

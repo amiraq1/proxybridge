@@ -150,6 +150,89 @@ func TestCapabilitiesFreeVsProEnforcement(t *testing.T) {
 	}
 }
 
+func TestCreateHostedProxyCountryCode(t *testing.T) {
+	proxies := loadFixture(t, "proxies_list_free.json")
+	for _, tc := range []struct{ name, location, want string }{
+		{"default", "", "us"},
+		{"uppercase", "DE", "de"},
+		{"trimmed_mixed_case", "  Jp ", "jp"},
+		{"regional_location", "de-fra", "de"},
+		{"regional_location_underscore", "us-east", "us"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			authClientCalled := false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/network/proxies":
+					_, _ = w.Write(proxies)
+				case "/network/auth-client":
+					authClientCalled = true
+					var body struct {
+						Config map[string]any `json:"proxy_config"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("decode auth-client request: %v", err)
+					}
+					if _, ok := body.Config["location"]; ok {
+						t.Error("unexpected proxy_config.location")
+					}
+					state, _ := body.Config["initial_device_state"].(map[string]any)
+					if got := state["country_code"]; got != tc.want {
+						t.Errorf("proxy_config.initial_device_state.country_code = %v, want %q", got, tc.want)
+					}
+					_, _ = w.Write([]byte(`{"client_id":"test-client"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			client := urnetwork.NewClient(urnetwork.WithBaseURL(srv.URL))
+			auth := provider.AuthMaterial{Track: provider.TrackHostedProxy, Secret: []byte("test-token")}
+			_, err := client.CreateHostedProxy(context.Background(), auth, provider.HostedProxySpec{
+				Protocol: provider.ProtocolHTTPS, LocationCode: tc.location,
+			})
+			if err != nil {
+				t.Fatalf("CreateHostedProxy: %v", err)
+			}
+			if !authClientCalled {
+				t.Fatal("expected /network/auth-client to be called")
+			}
+		})
+	}
+}
+
+func TestCreateHostedProxyInvalidCountryCode(t *testing.T) {
+	proxies := loadFixture(t, "proxies_list_free.json")
+	for _, bad := range []string{"USA", "Germany", "12", "u"} {
+		t.Run(bad, func(t *testing.T) {
+			authClientCalled := false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/network/proxies":
+					_, _ = w.Write(proxies)
+				case "/network/auth-client":
+					authClientCalled = true
+					_, _ = w.Write([]byte(`{"client_id":"test-client"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			client := urnetwork.NewClient(urnetwork.WithBaseURL(srv.URL))
+			auth := provider.AuthMaterial{Track: provider.TrackHostedProxy, Secret: []byte("test-token")}
+			_, err := client.CreateHostedProxy(context.Background(), auth, provider.HostedProxySpec{
+				Protocol: provider.ProtocolHTTPS, LocationCode: bad,
+			})
+			if err == nil {
+				t.Fatalf("expected error for invalid location code %q, got nil", bad)
+			}
+			if authClientCalled {
+				t.Fatalf("expected /network/auth-client not to be called for invalid location code %q", bad)
+			}
+		})
+	}
+}
+
 func TestHTTP200ErrorDoesNotAutoRetryAndReconciles(t *testing.T) {
 	error200 := loadFixture(t, "error_200.json")
 	proxiesFree := loadFixture(t, "proxies_list_free.json")

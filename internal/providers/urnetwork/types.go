@@ -47,9 +47,14 @@ type PlanInfo struct {
 }
 
 type ProxyConfig struct {
-	ProxyType  string `json:"proxy_type,omitempty"`
-	UniqueExit bool   `json:"unique_exit,omitempty"`
-	Location   string `json:"location,omitempty"`
+	ProxyType          string              `json:"proxy_type,omitempty"`
+	UniqueExit         bool                `json:"unique_exit,omitempty"`
+	InitialDeviceState *InitialDeviceState `json:"initial_device_state,omitempty"`
+}
+
+// InitialDeviceState selects the initial exit country for a hosted proxy.
+type InitialDeviceState struct {
+	CountryCode string `json:"country_code,omitempty"`
 }
 
 type ProxyConfigResult struct {
