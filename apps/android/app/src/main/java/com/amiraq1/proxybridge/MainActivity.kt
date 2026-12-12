@@ -27,6 +27,10 @@ import com.amiraq1.proxybridge.ui.screens.DashboardScreen
 import com.amiraq1.proxybridge.ui.screens.DiagnosticsScreen
 import com.amiraq1.proxybridge.ui.screens.ProvidersScreen
 import com.amiraq1.proxybridge.ui.screens.ProxiesScreen
+import com.amiraq1.proxybridge.ui.screens.VpnDiagnosticCard
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.Modifier
 import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTheme
 import com.amiraq1.proxybridge.ui.truncateParamsHash
 import java.io.File
@@ -108,7 +112,11 @@ private fun ProxyBridgeApp(
         onDeferActiveChallenge = { viewModel.dismissActiveChallenge() }
     ) { activeTab ->
         when (activeTab) {
-            NavDestination.Dashboard -> DashboardScreen(
+            NavDestination.Dashboard -> Column {
+                // TEMPORARY PR-02 diagnostic; remove with PR-07 VPN screen.
+                VpnDiagnosticCard()
+                Box(modifier = Modifier.weight(1f)) {
+                DashboardScreen(
                 state = state,
                 onUnlockVault = {
                     viewModel.beginBiometricPrompt()
@@ -125,7 +133,9 @@ private fun ProxyBridgeApp(
                 onLockVault = { viewModel.lockVault() },
                 onVerifyAudit = { viewModel.verifyAudit() },
                 onNavigateToApprovals = { currentTab = NavDestination.Approvals }
-            )
+                )
+                }
+            }
 
             NavDestination.Providers -> ProvidersScreen(
                 state = state,
