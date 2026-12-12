@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.Modifier
 import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTheme
 import com.amiraq1.proxybridge.ui.truncateParamsHash
+import com.amiraq1.proxybridge.vpn.VpnSessionManager
 import java.io.File
 
 class MainActivity : FragmentActivity() {

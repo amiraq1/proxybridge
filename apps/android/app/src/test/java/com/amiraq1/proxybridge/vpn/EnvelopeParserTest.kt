@@ -1,99 +1,75 @@
 package com.amiraq1.proxybridge.vpn
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EnvelopeParserTest {
+    private val password = "a".repeat(64)
+    private val valid = """{
+        "schema_version": "proxybridge/v1",
+        "command": "proxy session start",
+        "ok": true,
+        "data": {
+            "session_id": "sess_123",
+            "socks5_addr": "127.0.0.1:42317",
+            "session_user": "pb_0123456789abcdef",
+            "session_pass": "$password",
+            "expires_at": "2026-12-12T19:30:00Z",
+            "capabilities": {
+                "socket_protection": true,
+                "udp_associate": true,
+                "future_flag": false
+            }
+        }
+    }"""
 
     @Test
-    fun parseEnvelope_validDataWrappedJson_returnsData() {
-        val json = """{
-            "schema_version": "1",
-            "ok": true,
-            "data": {
-                "session_id": "test_session_123",
-                "socks5_addr": "127.0.0.1:1080",
-                "session_user": "pb_0123456789abcdef",
-                "session_pass": "a".repeat(64),
-                "capabilities": {
-                    "socket_protection": true,
-                    "udp_associate": true
-                }
-            }
-        }"""
-
-        val result = EnvelopeParser.parseEnvelope(json)
-        assertNotNull(result)
-        assertEquals("test_session_123", result.session_id)
-        assertEquals("127.0.0.1:1080", result.socks5_addr)
-        assertEquals("pb_0123456789abcdef", result.session_user)
-        assertTrue(result.session_pass.length >= 64)
-        assertTrue(result.capabilities.socket_protection)
-        assertTrue(result.capabilities.udp_associate)
+    fun parsesBridgeEnvelopeAndUsesAssignedPort() {
+        val data = requireNotNull(EnvelopeParser.parseEnvelope(valid))
+        assertEquals("sess_123", data.session_id)
+        assertTrue(data.capabilities.socket_protection)
+        assertTrue(data.capabilities.udp_associate)
+        val session = data.toHevSession(TunnelConfig())
+        assertEquals(42317, session.socks5Port)
+        assertEquals("pb_0123456789abcdef", session.username)
+        assertEquals(password, session.password)
     }
 
     @Test
-    fun parseEnvelope_okFalse_returnsNull() {
-        val json = """{
-            "schema_version": "1",
-            "ok": false,
-            "data": {
-                "session_id": "test",
-                "socks5_addr": "127.0.0.1:1080",
-                "session_user": "pb_0123456789abcdef",
-                "session_pass": "a".repeat(64),
-                "capabilities": {
-                    "socket_protection": true,
-                    "udp_associate": true
-                }
+    fun refusesInvalidOrNonLoopbackEndpoints() {
+        val data = requireNotNull(EnvelopeParser.parseEnvelope(valid))
+        for (address in listOf("192.0.2.1:1080", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:x")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                data.copy(socks5_addr = address).toHevSession(TunnelConfig())
             }
-        }"""
-
-        val result = EnvelopeParser.parseEnvelope(json)
-        assertNull(result)
+        }
     }
 
     @Test
-    fun parseEnvelope_invalidJson_returnsNull() {
-        val result = EnvelopeParser.parseEnvelope("not valid json")
-        assertNull(result)
+    fun rejectsOkFalseEvenWithCompleteData() {
+        val error = valid.replace("\"ok\": true", "\"ok\": false")
+        assertNull(EnvelopeParser.parseEnvelope(error))
+        assertEquals("sess_123", EnvelopeParser.sessionIdForCleanup(error))
     }
 
     @Test
-    fun parseEnvelope_missingCapabilities_socketProtectionFalse() {
-        val json = """{
-            "schema_version": "1",
-            "ok": true,
-            "data": {
-                "session_id": "test_session_123",
-                "socks5_addr": "127.0.0.1:1080",
-                "session_user": "pb_0123456789abcdef",
-                "session_pass": "a".repeat(64),
-                "capabilities": {
-                    "socket_protection": false,
-                    "udp_associate": true
-                }
-            }
-        }"""
-
-        val result = EnvelopeParser.parseEnvelope(json)
-        assertNotNull(result)
-        assertFalse(result.capabilities.socket_protection)
+    fun preservesDisabledSocketProtection() {
+        val json = valid.replace("\"socket_protection\": true", "\"socket_protection\": false")
+        assertFalse(requireNotNull(EnvelopeParser.parseEnvelope(json)).capabilities.socket_protection)
     }
 
     @Test
-    fun parseEnvelope_missingFields_returnsNull() {
-        val json = """{
-            "schema_version": "1",
-            "ok": true,
-            "data": {
-                "session_id": "test"
-            }
-        }"""
-
-        val result = EnvelopeParser.parseEnvelope(json)
-        assertNull(result)
+    fun recoversOnlyKnownSessionIdsAfterParseFailure() {
+        val partial = """{"schema_version":"1","ok":true,"data":{"session_id":"sess_123"}}"""
+        assertNull(EnvelopeParser.parseEnvelope(partial))
+        assertEquals("sess_123", EnvelopeParser.sessionIdForCleanup(partial))
+        for (json in listOf("not valid json", "{}", valid.replace("sess_123", " "), """{"data":{"session_id":42}}""")) {
+            assertNull(EnvelopeParser.parseEnvelope(json))
+            assertNull(EnvelopeParser.sessionIdForCleanup(json))
+        }
     }
 }

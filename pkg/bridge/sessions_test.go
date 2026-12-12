@@ -30,6 +30,12 @@ func newBridgeWithMock(t *testing.T, passphrase string) *Bridge {
 // + ListProxiesJSON to extract the real proxy_id, then StartProxySessionJSON.
 func createRealProxyAndID(t *testing.T, b *Bridge) string {
 	t.Helper()
+	return createProxyForScheme(t, b, "https")
+}
+
+func createProxyForScheme(t *testing.T, b *Bridge, scheme string) string {
+	t.Helper()
+	proxyURL := scheme + "://mock-user:mock-pass@203.0.113.10:8443"
 
 	// Helper: decode a raw bridge JSON output string directly.
 	decodeOutput := func(raw string) map[string]any {
@@ -90,7 +96,7 @@ func createRealProxyAndID(t *testing.T, b *Bridge) string {
 	}
 
 	// Step 2: Import a standard HTTPS proxy URL - requires approval.
-	importChalRaw := b.ImportStandardProxyJSON(provSum.ID, "manual-edge", "https://mock-user:mock-pass@203.0.113.10:8443", "")
+	importChalRaw := b.ImportStandardProxyJSON(provSum.ID, "manual-edge", proxyURL, "")
 	importChal := decodeEnvelope(importChalRaw)
 	if importChal.OK || importChal.Approval == nil || importChal.Error.Code != pberrors.CodeApprovalRequired {
 		t.Fatalf("expected APPROVAL_REQUIRED for ImportStandardProxyJSON, got %+v", importChal)
@@ -113,7 +119,7 @@ func createRealProxyAndID(t *testing.T, b *Bridge) string {
 		t.Fatalf("ApproveRequestJSON failed for import: %+v", importApprovedEnv.Error)
 	}
 
-	importDoneRaw := b.ImportStandardProxyJSON(provSum.ID, "manual-edge", "https://mock-user:mock-pass@203.0.113.10:8443", importChal.Approval.ApprovalID)
+	importDoneRaw := b.ImportStandardProxyJSON(provSum.ID, "manual-edge", proxyURL, importChal.Approval.ApprovalID)
 	importDone := decodeEnvelope(importDoneRaw)
 	if !importDone.OK {
 		t.Fatalf("approved ImportStandardProxyJSON failed: %+v", importDone.Error)
@@ -168,13 +174,33 @@ func startSession(t *testing.T, b *Bridge, proxyID string) string {
 	return sessionID
 }
 
+func TestSessionUDPAssociateByScheme(t *testing.T) {
+	for scheme, want := range map[string]bool{"http": false, "https": false, "socks5": true, "socks5h": true} {
+		t.Run(scheme, func(t *testing.T) {
+			b := newBridgeWithMock(t, "canary-pass")
+			id := createProxyForScheme(t, b, scheme)
+			var env struct {
+				OK   bool `json:"ok"`
+				Data struct {
+					Capabilities map[string]bool `json:"capabilities"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal([]byte(b.StartProxySessionJSON(id, "{}")), &env); err != nil || !env.OK {
+				t.Fatalf("session start failed: ok=%v, decode error=%v", env.OK, err)
+			}
+			if got, present := env.Data.Capabilities["udp_associate"]; !present || got != want {
+				t.Fatalf("udp_associate present=%v, got %v, want %v", present, got, want)
+			}
+		})
+	}
+}
+
 func TestSessionsDuplicateRefusal(t *testing.T) {
 	b := newBridgeWithMock(t, "canary-pass")
 	defer b.Close()
 
 	// Create a real proxy first so StartProxySessionJSON can find it.
 	realID := createRealProxyAndID(t, b)
-	defer func() { _ = b.StopProxySessionJSON("") }() // best-effort cleanup
 
 	// Start a session first time - should succeed (nil-map panic fixed).
 	startSession(t, b, realID)

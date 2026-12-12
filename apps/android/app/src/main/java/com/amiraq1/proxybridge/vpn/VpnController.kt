@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import androidx.core.content.ContextCompat
+import com.amiraq1.proxybridge.bridge.BridgeGateway
 
 /**
  * UI-facing connect/disconnect commands (RFC-004 §4.2).
@@ -27,6 +28,7 @@ class VpnController(
     }
 
     fun connect(context: Context, config: TunnelConfig = TunnelConfig()) {
+        bridgeGateway?.let { sessionManager.gateway = it }
         val intent = Intent(context, ProxyBridgeVpnService::class.java).apply {
             action = ProxyBridgeVpnService.ACTION_CONNECT
             putExtra(ProxyBridgeVpnService.EXTRA_MTU, config.mtu)

@@ -394,6 +394,13 @@ func (f *Forwarder) authorizeUserPass(user, pass string) bool {
 	return uMatch && pMatch
 }
 
+// SupportsUDPAssociate reports the capability of the actual upstream URL.
+func (f *Forwarder) SupportsUDPAssociate() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.upstreamURL != nil && isSOCKS5Scheme(f.upstreamURL.Scheme)
+}
+
 func (f *Forwarder) snapshotUpstreamURL() (*url.URL, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

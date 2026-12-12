@@ -16,11 +16,9 @@ class VpnSessionManager {
     private val _status = MutableStateFlow(VpnStatus())
     val status: StateFlow<VpnStatus> = _status.asStateFlow()
 
-    /** BridgeGateway instance retained for service lifetime. Set by VpnController companion provider. */
-    private var _gateway: BridgeGateway? = null
-    val gateway: BridgeGateway?
-        get() = _gateway
-        set(g) { _gateway = g }
+    /** The service snapshots this gateway for each connection. */
+    @Volatile
+    var gateway: BridgeGateway? = null
 
     @Synchronized
     fun onPermissionRequested() {
