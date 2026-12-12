@@ -43,6 +43,30 @@ class VpnStateMachineTest {
 class VpnSessionManagerTest {
 
     @Test
+    fun consentStartsOnlyTheRequestedProxyOnce() {
+        val manager = VpnSessionManager()
+        manager.onPermissionRequested("px_2")
+        assertFalse(manager.onPermissionRequested(""))
+        val ids = listOf("px_1", "px_2")
+        assertEquals("px_2", manager.takeApprovedConfig(ids)?.proxyId)
+        assertEquals(null, manager.takeApprovedConfig(ids))
+        manager.onConnected()
+        assertEquals("px_2", manager.status.value.proxyId)
+    }
+
+    @Test
+    fun missingOrRemovedSelectionNeverFallsBackToDiagnostic() {
+        val manager = VpnSessionManager()
+        for (id in listOf(null, "px_removed", " ")) {
+            manager.onPermissionRequested(id)
+            assertEquals(null, manager.takeApprovedConfig(listOf("px_other")))
+            assertEquals(VpnFailureReason.PROXY_UNAVAILABLE, manager.status.value.failureReason)
+        }
+        manager.onPermissionRequested("")
+        assertEquals("", manager.takeApprovedConfig(emptyList())?.proxyId)
+    }
+
+    @Test
     fun repeatedStopIsIdempotent() {
         val manager = VpnSessionManager()
         manager.onConnecting()

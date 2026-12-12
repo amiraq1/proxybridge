@@ -21,8 +21,25 @@ class VpnSessionManager {
     var gateway: BridgeGateway? = null
 
     @Synchronized
-    fun onPermissionRequested() {
-        move(VpnState.REQUESTING_PERMISSION)
+    fun onPermissionRequested(proxyId: String? = null): Boolean {
+        if (_status.value.state !in setOf(VpnState.DISCONNECTED, VpnState.FAILED, VpnState.REVOKED)) return false
+        _status.value = VpnStateMachine.transition(_status.value, VpnState.REQUESTING_PERMISSION)
+            .copy(proxyId = proxyId)
+        return true
+    }
+
+    /** Consume the original choice once. Only an explicit empty ID means diagnostic. */
+    @Synchronized
+    fun takeApprovedConfig(availableIds: Collection<String>): TunnelConfig? {
+        val request = _status.value
+        if (request.state != VpnState.REQUESTING_PERMISSION) return null
+        val id = request.proxyId
+        if (id == null || (id.isNotEmpty() && (id.isBlank() || id !in availableIds))) {
+            move(VpnState.FAILED, VpnFailureReason.PROXY_UNAVAILABLE)
+            return null
+        }
+        onConnecting(id)
+        return TunnelConfig(proxyId = id)
     }
 
     @Synchronized
@@ -33,8 +50,9 @@ class VpnSessionManager {
     }
 
     @Synchronized
-    fun onConnecting() {
-        move(VpnState.CONNECTING)
+    fun onConnecting(proxyId: String = "") {
+        _status.value = VpnStateMachine.transition(_status.value, VpnState.CONNECTING)
+            .copy(proxyId = proxyId)
     }
 
     @Synchronized

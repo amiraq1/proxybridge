@@ -30,7 +30,7 @@ class ProxyBridgeVpnService : VpnService() {
 
     private fun startVpn(config: TunnelConfig) = synchronized(lifecycleLock) {
         if (tunFd != null) return@synchronized
-        sessionManager.onConnecting()
+        sessionManager.onConnecting(config.proxyId)
         val realSession = config.proxyId.isNotEmpty()
         // Retain the exact gateway even if the activity is recreated before disconnect.
         val bridge = if (realSession) sessionManager.gateway else null

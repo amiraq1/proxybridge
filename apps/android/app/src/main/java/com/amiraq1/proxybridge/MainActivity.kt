@@ -115,8 +115,7 @@ private fun ProxyBridgeApp(
     ) { activeTab ->
         when (activeTab) {
             NavDestination.Dashboard -> Column {
-                // TEMPORARY PR-02 diagnostic; remove with PR-07 VPN screen.
-                VpnDiagnosticCard()
+                VpnDiagnosticCard(proxies = state.proxies)
                 Box(modifier = Modifier.weight(1f)) {
                 DashboardScreen(
                 state = state,

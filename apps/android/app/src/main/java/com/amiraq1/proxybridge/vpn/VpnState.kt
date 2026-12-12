@@ -22,6 +22,8 @@ enum class VpnFailureReason {
     UPSTREAM_UNREACHABLE,
     DNS_FAILURE,
     AUTH_FAILURE,
+    PROXY_UNAVAILABLE,
+    START_REQUEST_FAILED,
     UDP_UNSUPPORTED,
     UNKNOWN,
 }
@@ -30,6 +32,7 @@ data class VpnStatus(
     val state: VpnState = VpnState.DISCONNECTED,
     val failureReason: VpnFailureReason? = null,
     val detail: String? = null,
+    val proxyId: String? = null,
 ) {
     val isActive: Boolean
         get() = state == VpnState.CONNECTING ||
@@ -69,6 +72,11 @@ object VpnStateMachine {
             state = to,
             failureReason = if (to == VpnState.FAILED) reason ?: VpnFailureReason.UNKNOWN else null,
             detail = detail,
+            proxyId = when (to) {
+                VpnState.REQUESTING_PERMISSION, VpnState.CONNECTING, VpnState.CONNECTED, VpnState.RECONNECTING,
+                VpnState.STOPPING -> current.proxyId
+                else -> null
+            },
         )
     }
 }
