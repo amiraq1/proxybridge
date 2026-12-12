@@ -65,6 +65,7 @@ func NewEngine(store ApprovalStore, ttl time.Duration) *Engine {
 			"provider.list":        contracts.ScopeRead,
 			"provider.status":      contracts.ScopeRead,
 			"proxy.list":           contracts.ScopeRead,
+			"proxy.session":        contracts.ScopeRead,
 			"proxy.test":           contracts.ScopeRead,
 			"diag.run":             contracts.ScopeRead,
 			"diag.history":         contracts.ScopeRead,

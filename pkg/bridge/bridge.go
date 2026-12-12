@@ -48,14 +48,18 @@ type bridgeOptions struct {
 // All exported types and method signatures obey gomobile bind constraints
 // (only string, []byte, int64, bool, error, and *Bridge).
 type Bridge struct {
-	mu        sync.RWMutex
-	dbPath    string
-	vaultPath string
-	store     *storage.SQLiteStore
-	vault     *secrets.VaultStore
-	service   *core.Service
-	diagOpts  proxy.ForwarderOptions
-	closed    bool
+	mu         sync.RWMutex
+	sessionsMu sync.Mutex
+	dbPath     string
+	vaultPath  string
+	store      *storage.SQLiteStore
+	vault      *secrets.VaultStore
+	service    *core.Service
+	diagOpts   proxy.ForwarderOptions
+	protector  SocketProtector
+	sessions   map[string]*proxySession
+	closed     bool
+	accepting  bool // true if new sessions may be started; Lock sets false, Close sets false permanently
 }
 
 // NewBridge opens SQLite state at dbPath, wires core and providers, and initializes
@@ -119,6 +123,8 @@ func newBridgeWithOptions(dbPath, vaultPath, passphrase string, opts bridgeOptio
 		diagOpts: proxy.ForwarderOptions{
 			AllowLoopbackForTest: opts.allowLoopback,
 		},
+		sessions:  make(map[string]*proxySession),
+		accepting: true,
 	}, nil
 }
 
@@ -161,23 +167,67 @@ func (b *Bridge) Unlock(passphrase string) error {
 }
 
 // Lock clears the decrypted vault master key from memory.
+// Acquires b.mu then sessionsMu to avoid deadlock with session operations.
+// Sets accepting=false under sessionsMu so no new sessions may be started
+// while the bridge is locked. Drain all sessions (collect+delete, stop timers,
+// close forwarders) without re-locking sessionsMu.
 func (b *Bridge) Lock() error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b == nil || b.closed {
+		b.mu.Unlock()
 		return pberrors.NewGeneral("bridge is closed", nil)
 	}
+	b.sessionsMu.Lock()
+	b.accepting = false
+	// Drain all sessions: collect references, delete from map, then outside the
+	// lock stop timers and close forwarders. This avoids re-locking sessionsMu
+	// (which would deadlock with Go's non-reentrant Mutex).
+	items := make([]*proxySession, 0, len(b.sessions))
+	for id, s := range b.sessions {
+		items = append(items, s)
+		delete(b.sessions, id)
+	}
+	b.sessionsMu.Unlock()
+	// Stop timers and close forwarders outside sessionsMu.
+	for _, s := range items {
+		if s.timer != nil {
+			s.timer.Stop()
+		}
+		_ = s.forwarder.Close()
+	}
+	b.mu.Unlock()
 	return b.vault.Lock()
 }
 
 // Close locks the encrypted vault and closes the SQLite store.
+// Acquires b.mu then sessionsMu to avoid deadlock with session operations.
+// Sets closed=true and accepting=false under sessionsMu so no new sessions
+// may be started after close. Drain all sessions without re-locking sessionsMu.
 func (b *Bridge) Close() error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b == nil || b.closed {
+		b.mu.Unlock()
 		return nil
 	}
 	b.closed = true
+	b.sessionsMu.Lock()
+	b.accepting = false
+	// Drain all sessions: collect references, delete from map, then outside the
+	// lock stop timers and close forwarders.
+	items := make([]*proxySession, 0, len(b.sessions))
+	for id, s := range b.sessions {
+		items = append(items, s)
+		delete(b.sessions, id)
+	}
+	b.sessionsMu.Unlock()
+	// Stop timers and close forwarders outside sessionsMu.
+	for _, s := range items {
+		if s.timer != nil {
+			s.timer.Stop()
+		}
+		_ = s.forwarder.Close()
+	}
+	b.mu.Unlock()
 	var lockErr error
 	if b.vault != nil {
 		lockErr = b.vault.Lock()

@@ -48,7 +48,12 @@ var copyBufPool = sync.Pool{
 type DNSLookupFunc func(ctx context.Context, host string) ([]netip.Addr, error)
 
 // ForwarderOptions configures optional test/egress policies for Forwarder and Tester.
+// SocketProtector protects an upstream socket from VPN routing before
+// connect (RFC-004 ADR-1). Returning false refuses the connection; no
+// unprotected attempt is ever made. Implemented by Kotlin via
+// VpnService.protect(fd) on Android.
 type ForwarderOptions struct {
+	SocketProtector      SocketProtector
 	AllowLoopbackForTest bool
 	// AllowLocalUpstream lets a user-configured upstream proxy use a loopback or
 	// private address. It never changes the target egress policy.
@@ -56,6 +61,13 @@ type ForwarderOptions struct {
 	AllowedCIDRs       []netip.Prefix
 	DialTimeout        time.Duration
 	LookupIPs          DNSLookupFunc
+}
+
+// SocketProtector is implemented by Kotlin (VpnService.protect) and
+// called synchronously by Go before every upstream connect (ADR-1).
+// gomobile-compatible: single method, primitive types.
+type SocketProtector interface {
+	Protect(fd int) bool
 }
 
 // Forwarder is an ephemeral, authenticated local HTTP/CONNECT + SOCKS5 proxy bound to 127.0.0.1:0.
@@ -1083,13 +1095,26 @@ func newUpstreamDialer(opts ForwarderOptions) *net.Dialer {
 	return &net.Dialer{
 		Timeout:   timeout,
 		KeepAlive: 30 * time.Second,
-		Control: func(_, address string, _ syscall.RawConn) error {
+		Control: func(_, address string, raw syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(address)
 			if err != nil {
 				return errors.New("proxy: invalid upstream socket IP address")
 			}
 			if isUpstreamAddrBlocked(ap.Addr(), opts) {
 				return pberrors.NewPolicyDenied("upstream socket IP blocked by policy")
+			}
+			if opts.SocketProtector != nil {
+				var protectErr error
+				if err := raw.Control(func(fd uintptr) {
+					if !opts.SocketProtector.Protect(int(fd)) {
+						protectErr = errors.New("proxy: socket protection refused")
+					}
+				}); err != nil {
+					return err
+				}
+				if protectErr != nil {
+					return protectErr
+				}
 			}
 			return nil
 		},

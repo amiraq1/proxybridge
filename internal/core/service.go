@@ -1651,34 +1651,37 @@ func (s *Service) loadProxyCredential(ctx context.Context, proxyID string) (prov
 	if err != nil {
 		return provider.ResolvedCredential{}, nil, pberrors.NewGeneral("failed to query proxy", err)
 	}
-	if px == nil {
-		return provider.ResolvedCredential{}, nil, pberrors.NewNotFound("proxy not found")
-	}
-	if px.Status == "deleted" {
-		return provider.ResolvedCredential{}, nil, pberrors.NewValidation("proxy is deleted", nil)
-	}
-	if px.CredRef == "" {
-		return provider.ResolvedCredential{}, nil, pberrors.NewNotFound("proxy has no stored credential reference")
-	}
-	if s.vault == nil || !s.vault.IsUnlocked() {
-		return provider.ResolvedCredential{}, nil, pberrors.NewVaultLocked("secret vault is locked")
-	}
-
-	raw, err := s.vault.Get(ctx, px.CredRef)
-	if err != nil {
-		return provider.ResolvedCredential{}, nil, pberrors.NewGeneral("failed to load proxy credential from vault", err)
-	}
-	defer func() {
-		for i := range raw {
-			raw[i] = 0
+	if px != nil {
+		if px.Status == "deleted" {
+			return provider.ResolvedCredential{}, nil, pberrors.NewValidation("proxy is deleted", nil)
 		}
-	}()
+		if px.CredRef == "" {
+			return provider.ResolvedCredential{}, nil, pberrors.NewNotFound("proxy has no stored credential reference")
+		}
+		if s.vault == nil || !s.vault.IsUnlocked() {
+			return provider.ResolvedCredential{}, nil, pberrors.NewVaultLocked("secret vault is locked")
+		}
 
-	var cred provider.ResolvedCredential
-	if err := json.Unmarshal(raw, &cred); err != nil {
-		return provider.ResolvedCredential{}, nil, pberrors.NewGeneral("stored proxy credential format invalid", err)
+		raw, err := s.vault.Get(ctx, px.CredRef)
+		if err != nil {
+			return provider.ResolvedCredential{}, nil, pberrors.NewGeneral("failed to load proxy credential from vault", err)
+		}
+		defer func() {
+			for i := range raw {
+				raw[i] = 0
+			}
+		}()
+
+		var cred provider.ResolvedCredential
+		if err := json.Unmarshal(raw, &cred); err != nil {
+			return provider.ResolvedCredential{}, nil, pberrors.NewGeneral("stored proxy credential format invalid", err)
+		}
+		return cred, px, nil
 	}
-	return cred, px, nil
+
+	// Proxy not found in registry returns NotFound; a nonexistent proxy must not
+	// silently fall back to a default credential.
+	return provider.ResolvedCredential{}, nil, pberrors.NewNotFound("proxy not found")
 }
 
 func (s *Service) reconcileHostedProxy(ctx context.Context, adapter provider.Provider, auth provider.AuthMaterial, corrTag string) (*provider.RemoteHostedProxy, error) {
@@ -2343,4 +2346,33 @@ func newRandomID(prefix string) string {
 	buf := make([]byte, 12)
 	_, _ = io.ReadFull(rand.Reader, buf)
 	return prefix + "_" + hex.EncodeToString(buf)
+}
+
+// WithProxyCredential runs fn with the resolved credential for proxyID
+// under read policy, for session creation (RFC-004 §4). The credential
+// is zeroed after fn returns; fn must copy what it keeps in memory.
+func (s *Service) WithProxyCredential(ctx context.Context, actor, proxyID string, fn func(provider.ResolvedCredential) error) error {
+	if strings.TrimSpace(proxyID) == "" {
+		return pberrors.NewValidation("proxy_id is required", nil)
+	}
+	if fn == nil {
+		return pberrors.NewGeneral("credential handler not configured", nil)
+	}
+	actor = defaultActor(actor)
+	if err := s.requireReadPolicy(ctx, actor, "proxybridge proxy session", "proxy.session", proxyID); err != nil {
+		return err
+	}
+	cred, px, err := s.loadProxyCredential(ctx, proxyID)
+	if err != nil {
+		return err
+	}
+	defer cred.Zero()
+	if err := s.ensureProxyBrokerSupported(ctx, px); err != nil {
+		return err
+	}
+	if err := fn(cred); err != nil {
+		return err
+	}
+	s.recordAudit(ctx, actor, "proxybridge proxy session", contracts.ScopeRead, "proxy.session", proxyID, "", "ok", nil)
+	return nil
 }

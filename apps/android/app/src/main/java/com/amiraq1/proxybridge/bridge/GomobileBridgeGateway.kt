@@ -93,6 +93,18 @@ class GomobileBridgeGateway private constructor(
 
     override fun verifyAuditJSON(): String = nativeBridge.verifyAuditJSON()
 
+    override fun setSocketProtector(protector: bridge.SocketProtector) =
+        nativeBridge.setSocketProtector(protector)
+
+    override fun startProxySessionJSON(proxyId: String, optionsJSON: String): String =
+        nativeBridge.startProxySessionJSON(proxyId, optionsJSON)
+
+    override fun stopProxySessionJSON(sessionId: String): String =
+        nativeBridge.stopProxySessionJSON(sessionId)
+
+    override fun proxySessionStatusJSON(sessionId: String): String =
+        nativeBridge.proxySessionStatusJSON(sessionId)
+
     companion object {
         fun open(dbPath: String, vaultPath: String, passphrase: String): BridgeGateway {
             val handle = bridge.Bridge.newBridge(dbPath, vaultPath, passphrase)
