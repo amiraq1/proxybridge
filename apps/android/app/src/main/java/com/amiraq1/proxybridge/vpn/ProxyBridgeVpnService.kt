@@ -22,6 +22,14 @@ class ProxyBridgeVpnService : VpnService() {
     private var engine: TunnelEngine = NoOpTunnelEngine()
     private var tunFd: ParcelFileDescriptor? = null
 
+    /**
+     * Serializes start/stop/revoke/destroy. onRevoke() may arrive off the
+     * main thread while startVpn() is establishing the TUN; without one
+     * serial path, cleanup could run mid-start and start could then store
+     * an fd and announce CONNECTED after revocation.
+     */
+    private val lifecycleLock = Any()
+
     /** Exposed for the Go bridge socket-protection callback (ADR-1, PR-04). */
     val socketProtector: SocketProtector by lazy { SocketProtector(this) }
 
@@ -31,18 +39,16 @@ class ProxyBridgeVpnService : VpnService() {
             ACTION_DISCONNECT -> stopVpn()
             else -> {
                 // Restarted by the system without an action: do not resurrect
-                // a tunnel silently; report disconnected and stop.
-                sessionManager.onStopped()
-                stopSelf()
+                // a tunnel silently; run the unified stop path.
+                stopVpn()
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun startVpn(config: TunnelConfig) {
-        if (tunFd != null) return // already running; connect is idempotent
+    private fun startVpn(config: TunnelConfig) = synchronized(lifecycleLock) {
+        if (tunFd != null) return@synchronized // already running; idempotent
         sessionManager.onConnecting()
-        startForegroundWithNotification()
 
         val fd = try {
             Builder()
@@ -62,11 +68,18 @@ class ProxyBridgeVpnService : VpnService() {
 
         if (fd == null) {
             sessionManager.onFailed(VpnFailureReason.TUN_ESTABLISH_FAILED)
-            cleanup()
+            // Promote briefly: startForegroundService requires it even on
+            // the failure path, then stop cleanly.
+            startForegroundWithNotification()
+            cleanupLocked()
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
-            return
+            return@synchronized
         }
         tunFd = fd
+        // Promote after TUN exists (systemExempted eligibility needs an
+        // active VPN), still well inside the foreground-start timeout.
+        startForegroundWithNotification()
 
         val started = engine.start(fd, config)
         if (started.isFailure) {
@@ -74,38 +87,43 @@ class ProxyBridgeVpnService : VpnService() {
                 VpnFailureReason.ENGINE_START_FAILED,
                 started.exceptionOrNull()?.message,
             )
-            cleanup()
+            cleanupLocked()
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
-            return
+            return@synchronized
         }
         sessionManager.onConnected()
         startForegroundWithNotification()
     }
 
-    private fun stopVpn() {
+    private fun stopVpn() = synchronized(lifecycleLock) {
         sessionManager.onStopping()
-        cleanup()
+        cleanupLocked()
         sessionManager.onStopped()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onRevoke() {
-        sessionManager.onRevoked()
-        cleanup()
-        sessionManager.onStopped()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        synchronized(lifecycleLock) {
+            sessionManager.onRevoked()
+            cleanupLocked()
+            // REVOKED is retained (not collapsed to DISCONNECTED) so the UI
+            // reliably observes it; the next connect attempt transitions
+            // REVOKED -> CONNECTING.
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        cleanup()
+        synchronized(lifecycleLock) { cleanupLocked() }
         super.onDestroy()
     }
 
-    /** Idempotent resource cleanup: engine first, then the TUN fd we own. */
-    private fun cleanup() {
+    /** Idempotent cleanup; caller must hold [lifecycleLock]. */
+    private fun cleanupLocked() {
         try {
             engine.stop()
         } catch (_: Exception) {
@@ -125,7 +143,7 @@ class ProxyBridgeVpnService : VpnService() {
             startForeground(
                 VpnNotification.NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED,
             )
         } else {
             startForeground(VpnNotification.NOTIFICATION_ID, notification)

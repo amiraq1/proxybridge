@@ -12,14 +12,16 @@ data class TunnelConfig(
     val ipv4PrefixLength: Int = 32,
     val ipv6Address: String? = null,
     val ipv6PrefixLength: Int = 128,
-    val dnsServers: List<String> = listOf("10.10.10.1"),
+    val dnsServers: List<String> = emptyList(),
     /**
-     * Diagnostic-safe default: route only the TUN subnet itself.
-     * A full-device route (0.0.0.0/0) must NEVER be the default while the
-     * engine cannot forward packets (PR-02 NoOp) — it would blackhole all
-     * device traffic. Full routing is opt-in once PR-03 proves forwarding.
+     * Diagnostic-safe default: NO routes and NO custom DNS.
+     * While the engine cannot forward packets (PR-02 NoOp), any route or
+     * DNS server pointing into the TUN blackholes that traffic, and a
+     * private subnet route can intercept real LAN traffic. Creating the
+     * TUN interface needs only its address; routes/DNS arrive with the
+     * forwarding engine in PR-03, explicitly.
      */
-    val routes: List<Route> = listOf(Route("10.10.10.0", 24)),
+    val routes: List<Route> = emptyList(),
     val blocking: Boolean = true,
 ) {
     data class Route(val address: String, val prefixLength: Int)
@@ -28,7 +30,6 @@ data class TunnelConfig(
         require(mtu in 576..9000) { "MTU out of range: $mtu" }
         require(ipv4PrefixLength in 0..32) { "IPv4 prefix out of range" }
         require(ipv6PrefixLength in 0..128) { "IPv6 prefix out of range" }
-        require(routes.isNotEmpty()) { "At least one route is required" }
     }
 }
 
@@ -40,5 +41,9 @@ data class TunnelCapabilities(
     val ipv6: Boolean,
 ) {
     val coverage: String
-        get() = if (tcp && udp && dns) "full" else "tcp_only"
+        get() = when {
+            tcp && udp && dns && ipv6 -> "full"
+            tcp && udp && dns -> "partial" // IPv6 family not covered
+            else -> "tcp_only"
+        }
 }

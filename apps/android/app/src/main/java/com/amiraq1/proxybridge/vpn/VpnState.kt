@@ -54,8 +54,8 @@ object VpnStateMachine {
             VpnState.CONNECTED, VpnState.STOPPING, VpnState.FAILED, VpnState.REVOKED,
         ),
         VpnState.STOPPING to setOf(VpnState.DISCONNECTED, VpnState.REVOKED),
-        VpnState.FAILED to setOf(VpnState.DISCONNECTED, VpnState.REQUESTING_PERMISSION),
-        VpnState.REVOKED to setOf(VpnState.DISCONNECTED, VpnState.REQUESTING_PERMISSION),
+        VpnState.FAILED to setOf(VpnState.DISCONNECTED, VpnState.REQUESTING_PERMISSION, VpnState.CONNECTING),
+        VpnState.REVOKED to setOf(VpnState.DISCONNECTED, VpnState.REQUESTING_PERMISSION, VpnState.CONNECTING),
     )
 
     fun canTransition(from: VpnState, to: VpnState): Boolean =

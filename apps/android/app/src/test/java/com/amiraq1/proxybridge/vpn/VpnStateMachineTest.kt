@@ -45,10 +45,27 @@ class VpnSessionManagerTest {
     @Test
     fun repeatedStopIsIdempotent() {
         val manager = VpnSessionManager()
+        manager.onConnecting()
+        manager.onConnected()
         manager.onStopping()
         manager.onStopped()
+        assertEquals(VpnState.DISCONNECTED, manager.status.value.state)
+        manager.onStopping() // repeated stop of a stopped session: no-op
         manager.onStopped()
         assertEquals(VpnState.DISCONNECTED, manager.status.value.state)
+    }
+
+    @Test
+    fun retryAfterFailureWithExistingConsent() {
+        // Consent already granted: prepare() returns null, connect goes
+        // straight to CONNECTING from FAILED. Must not throw.
+        val manager = VpnSessionManager()
+        manager.onConnecting()
+        manager.onFailed(VpnFailureReason.TUN_ESTABLISH_FAILED)
+        assertEquals(VpnState.FAILED, manager.status.value.state)
+        manager.onConnecting()
+        manager.onConnected()
+        assertEquals(VpnState.CONNECTED, manager.status.value.state)
     }
 
     @Test
@@ -60,8 +77,11 @@ class VpnSessionManagerTest {
         manager.onRevoked()
         assertEquals(VpnState.REVOKED, manager.status.value.state)
         manager.onRevoked() // idempotent
-        manager.onStopped()
-        assertEquals(VpnState.DISCONNECTED, manager.status.value.state)
+        assertEquals(VpnState.REVOKED, manager.status.value.state)
+        // REVOKED is retained for the UI; retry goes REVOKED -> CONNECTING.
+        manager.onConnecting()
+        manager.onConnected()
+        assertEquals(VpnState.CONNECTED, manager.status.value.state)
     }
 
     @Test
@@ -79,6 +99,10 @@ class VpnSessionManagerTest {
     fun capabilitiesCoverageLabelling() {
         assertEquals(
             "full",
+            TunnelCapabilities(tcp = true, udp = true, dns = true, ipv6 = true).coverage,
+        )
+        assertEquals(
+            "partial",
             TunnelCapabilities(tcp = true, udp = true, dns = true, ipv6 = false).coverage,
         )
         assertEquals(
