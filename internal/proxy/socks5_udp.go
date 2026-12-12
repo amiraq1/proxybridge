@@ -33,7 +33,17 @@ const (
 
 // handleUDPAssociate runs one UDP association. conn is the authenticated
 // TCP control connection; br may hold buffered bytes from it.
-func (f *Forwarder) handleUDPAssociate(conn net.Conn, br *bufio.Reader) {
+func (f *Forwarder) handleUDPAssociate(conn net.Conn, br *bufio.Reader, reqHost string, reqPort uint16) {
+	// Bind the association to the authenticated TCP client's IP
+	// (RFC 1928: drop datagrams from any other source address). A
+	// non-unspecified requested address must match it too.
+	expectedIP := tcpRemoteIP(conn)
+	if reqHost != "" && reqHost != "0.0.0.0" && reqHost != "::" {
+		if rip := net.ParseIP(reqHost); rip == nil || expectedIP == nil || !rip.Equal(expectedIP) {
+			_, _ = conn.Write(socks5ReplyPacket(socks5RepRuleNotAllowed))
+			return
+		}
+	}
 	up, err := f.snapshotUpstreamURL()
 	if err != nil || !isSOCKS5Scheme(up.Scheme) {
 		_, _ = conn.Write(socks5ReplyPacket(socks5RepCommandUnsupported))
@@ -56,9 +66,20 @@ func (f *Forwarder) handleUDPAssociate(conn net.Conn, br *bufio.Reader) {
 	}
 	defer func() { _ = upControl.Close() }()
 
-	upUDP, err := net.DialUDP("udp", nil, upRelayAddr)
+	// Egress socket MUST go through the upstream dialer so socket policy
+	// and the ADR-1 protect() hook in Dialer.Control apply to UDP exactly
+	// as to TCP. A bare net.DialUDP would bypass both.
+	dialCtx, dialCancel := context.WithTimeout(f.baseCtx, f.opts.DialTimeout)
+	upConn, err := newUpstreamDialer(f.opts).DialContext(dialCtx, "udp", upRelayAddr.String())
+	dialCancel()
 	if err != nil {
 		_, _ = conn.Write(socks5ReplyPacket(socks5RepHostUnreachable))
+		return
+	}
+	upUDP, ok := upConn.(*net.UDPConn)
+	if !ok {
+		_ = upConn.Close()
+		_, _ = conn.Write(socks5ReplyPacket(socks5RepGeneralFailure))
 		return
 	}
 	defer func() { _ = upUDP.Close() }()
@@ -81,18 +102,28 @@ func (f *Forwarder) handleUDPAssociate(conn net.Conn, br *bufio.Reader) {
 			}
 		}
 	}()
+	upDone := make(chan struct{})
+	go func() {
+		defer close(upDone)
+		buf := make([]byte, 1)
+		for {
+			if _, err := upControl.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
 	go func() {
 		select {
 		case <-f.baseCtx.Done():
-			_ = relay.Close()
-			_ = upUDP.Close()
 		case <-done:
-			_ = relay.Close()
-			_ = upUDP.Close()
+		case <-upDone:
 		}
+		_ = relay.Close()
+		_ = upUDP.Close()
+		_ = conn.Close()
 	}()
 
-	assoc := &udpAssociation{}
+	assoc := &udpAssociation{expectedIP: expectedIP, expectedPort: reqPort}
 	go f.udpUpstreamToClient(relay, upUDP, assoc)
 	f.udpClientToUpstream(relay, upUDP, assoc)
 }
@@ -107,15 +138,22 @@ func (f *Forwarder) udpClientToUpstream(relay, upUDP *net.UDPConn, assoc *udpAss
 		if err != nil {
 			return
 		}
-		if clientAddr == nil {
-			clientAddr = addr
-			assoc.setClient(addr)
-		} else if !addr.IP.Equal(clientAddr.IP) || addr.Port != clientAddr.Port {
-			continue // single-client association; ignore strangers
+		if assoc.expectedIP != nil && !addr.IP.Equal(assoc.expectedIP) {
+			continue // datagram from an unexpected source IP: drop
+		}
+		if clientAddr != nil && addr.Port != clientAddr.Port {
+			continue
+		}
+		if assoc.expectedPort != 0 && uint16(addr.Port) != assoc.expectedPort {
+			continue
 		}
 		host, port, _, err := parseSOCKS5UDPHeader(buf[:n])
 		if err != nil {
-			continue
+			continue // never pin the client port on an invalid datagram
+		}
+		if clientAddr == nil {
+			clientAddr = addr
+			assoc.setClient(addr)
 		}
 		target := net.JoinHostPort(host, strconv.Itoa(int(port)))
 		if f.isDestinationBlocked(f.baseCtx, target) {
@@ -211,8 +249,21 @@ func socks5ReplyWithAddr(addr *net.UDPAddr) []byte {
 
 // udpAssociation tracks the single learned client address.
 type udpAssociation struct {
-	mu         sync.Mutex
-	clientAddr *net.UDPAddr
+	expectedIP   net.IP
+	expectedPort uint16
+	mu           sync.Mutex
+	clientAddr   *net.UDPAddr
+}
+
+func tcpRemoteIP(conn net.Conn) net.IP {
+	if tcpAddr, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+		return tcpAddr.IP
+	}
+	host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
+	if err != nil {
+		return nil
+	}
+	return net.ParseIP(host)
 }
 
 func (a *udpAssociation) setClient(addr *net.UDPAddr) {
@@ -266,8 +317,13 @@ func (f *Forwarder) dialUpstreamUDPAssociate(up *url.URL) (*net.UDPAddr, net.Con
 	if _, err := io.ReadFull(br, sel[:]); err != nil {
 		return fail(err)
 	}
-	if sel[0] != socks5Version || sel[1] == socks5AuthNoAccept {
-		return fail(errors.New("proxy: upstream socks5 auth rejected"))
+	// The server must select exactly a method we offered (RFC 1928).
+	wantMethod := byte(socks5AuthNone)
+	if user != "" {
+		wantMethod = socks5AuthUserPass
+	}
+	if sel[0] != socks5Version || sel[1] != wantMethod {
+		return fail(errors.New("proxy: upstream socks5 selected unoffered auth method"))
 	}
 	if sel[1] == socks5AuthUserPass {
 		if user == "" || len(user) > 255 || len(pass) > 255 {
@@ -284,7 +340,7 @@ func (f *Forwarder) dialUpstreamUDPAssociate(up *url.URL) (*net.UDPAddr, net.Con
 		if _, err := io.ReadFull(br, authResp[:]); err != nil {
 			return fail(err)
 		}
-		if authResp[1] != 0x00 {
+		if authResp[0] != socks5UserPassVersion || authResp[1] != 0x00 {
 			return fail(errors.New("proxy: upstream socks5 auth failed"))
 		}
 	}
@@ -306,17 +362,19 @@ func (f *Forwarder) dialUpstreamUDPAssociate(up *url.URL) (*net.UDPAddr, net.Con
 	}
 	relayIP := net.ParseIP(host)
 	if relayIP == nil {
-		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
-		if err != nil || len(ips) == 0 {
-			return fail(errors.New("proxy: upstream udp relay host unresolvable"))
-		}
-		relayIP = ips[0]
+		// Domain BND.ADDR would need DNS resolution; doing it via the
+		// system resolver could leak outside the tunnel. Refuse until a
+		// protected resolver exists (PR-03 PoC rule).
+		return fail(errors.New("proxy: upstream udp relay domain address refused"))
 	}
 	if relayIP.IsUnspecified() {
 		// Relay on same host as the control connection.
 		if tcpAddr, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
 			relayIP = tcpAddr.IP
 		}
+	}
+	if addr, ok := netip.AddrFromSlice(relayIP); !ok || isUpstreamAddrBlocked(addr, f.opts) {
+		return fail(errors.New("proxy: upstream udp relay address blocked by policy"))
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return &net.UDPAddr{IP: relayIP, Port: int(port)}, conn, nil

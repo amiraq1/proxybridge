@@ -225,7 +225,7 @@ func (f *Forwarder) handleSOCKS5Conn(conn net.Conn) {
 		return
 	}
 	if cmd == socks5CmdUDPAssociate {
-		f.handleUDPAssociate(conn, br)
+		f.handleUDPAssociate(conn, br, host, port)
 		return
 	}
 	if cmd != socks5CmdConnect {

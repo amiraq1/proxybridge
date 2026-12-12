@@ -16,19 +16,42 @@ object HevConfig {
         val socks5Port: Int,
         val username: String,
         val password: String,
-        val mtu: Int = 8500,
+        val mtu: Int = 1500,
         val ipv4: String = "198.18.0.1",
         val ipv6: String = "fc00::1",
         val mapDnsAddress: String = "198.18.0.2",
     ) {
         init {
             require(socks5Port in 1..65535) { "Invalid SOCKS5 port: $socks5Port" }
-            require(username.isNotEmpty() && password.isNotEmpty()) {
-                "Session credentials are required"
+            // MTU must match VpnService.Builder (TunnelConfig default 1500);
+            // Hev must never assume larger packets than Android accepts.
+            require(mtu in 576..1500) { "MTU out of approved range: $mtu" }
+            // Session credentials are issued by the Go forwarder in a fixed
+            // shape; accept exactly that shape instead of escaping YAML.
+            require(USERNAME_PATTERN.matches(username)) { "Invalid session username shape" }
+            require(PASSWORD_PATTERN.matches(password)) { "Invalid session password shape" }
+            require(isIpv4Literal(ipv4)) { "ipv4 must be a numeric IPv4 literal" }
+            require(isIpv6Literal(ipv6)) { "ipv6 must be a numeric IPv6 literal" }
+            require(isIpv4Literal(mapDnsAddress)) { "mapDnsAddress must be IPv4" }
+        }
+
+        companion object {
+            private val USERNAME_PATTERN = Regex("^pb_[0-9a-f]{16}$")
+            private val PASSWORD_PATTERN = Regex("^[0-9a-f]{64}$")
+
+            private fun isIpv4Literal(value: String): Boolean {
+                val parts = value.split(".")
+                return parts.size == 4 && parts.all { part ->
+                    part.isNotEmpty() && part.all { it.isDigit() } &&
+                        part.toIntOrNull()?.let { it in 0..255 } == true &&
+                        (part.length == 1 || !part.startsWith("0"))
+                }
             }
-            require(!username.contains('\n') && !password.contains('\n')) {
-                "Session credentials must not contain newlines"
-            }
+
+            private fun isIpv6Literal(value: String): Boolean =
+                value.contains(':') && value.all {
+                    it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.'
+                }
         }
     }
 
