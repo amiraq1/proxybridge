@@ -1,6 +1,6 @@
 # RFC-004: Android VPN Foundation — VpnService, TUN-to-SOCKS5, and Bridge Session Contracts
 
-- **Status:** Draft for design approval (PR-01). No VPN functionality exists yet; this RFC defines contracts and gates before implementation.
+- **Status:** Architecture approved with conditions 2026-12-12 (see §12 decision record). No VPN functionality exists yet; this RFC defines contracts and gates before implementation.
 - **Baseline:** `v0.3.1` at commit `3681ae4`. Verified 2026-12-12: `gofmt` clean, `go vet` clean, CLI builds, `go test -count=1 ./...` passes in all 16 test packages.
 - **Related:** [RFC-001](RFC-001-ARCHITECTURE.md), [RFC-002](RFC-002-PROVIDER-ABSTRACTION.md), [RFC-003](RFC-003-SECURITY-MODEL.md), [F-003 Android Keystore migration](F-003-ANDROID-KEYSTORE-MIGRATION.md)
 
@@ -185,12 +185,60 @@ Each PR carries: description, affected files, tests run with results, remaining 
 11. Termux CLI still works unaffected.
 12. Per-provider/per-protocol capability and coverage limits are documented.
 
-## 12. Open decisions for PR-01 approval
+## 12. Decision record (approved 2026-12-12)
 
-1. Socket-protection mechanism across the bridge (§3.1): protected sockets into Go vs Kotlin-delegated dialer.
-2. TUN engine selection and license acceptance (Hev candidate).
-3. DNS strategy (tunnel resolver vs upstream-provided).
-4. Play Store targeting (drives `targetSdk` 36 timing) vs direct APK only.
-5. Keystore user-auth binding policy (Issue #2) and local-upstream opt-in shape (Issue #4).
+### ADR-1: Socket protection — Go owns sockets, Kotlin protects them
+
+Go creates and manages all upstream connections and calls Kotlin synchronously to protect each socket before connect. Kotlin does not own upstream dialing (avoids two network paths and split policy).
+
+Proposed bridge contract (not yet implemented):
+
+```go
+type SocketProtector interface {
+    Protect(fd int64) bool
+}
+
+func (b *Bridge) SetSocketProtector(protector SocketProtector) error
+```
+
+Flow: Go `net.Dialer` creates the socket → `Dialer.Control` / `syscall.RawConn.Control` exposes the FD before connect → Kotlin `SocketProtector.Protect(fd)` → `VpnService.protect(fd)` → `true` allows connect, `false` aborts the attempt.
+
+Non-negotiable conditions:
+
+- `protect()` is synchronous, before `connect()`; never via coroutine or async hop to the main thread.
+- A `false` result refuses the connection. No unprotected attempt is ever made.
+- The FD is not stored after the callback and socket ownership never moves to Kotlin.
+- Protection composes with existing egress policy checks; it does not replace them.
+- It applies to ALL Go connections that may run during VPN (forwarder, URnetwork, diagnostics), not the forwarder alone.
+- On VPN stop/revoke, the callback is unregistered and active sessions are terminated.
+- FDs never travel inside JSON. Session JSON carries data/state; FD protection is a separate transient system callback.
+- Protecting Go sockets does NOT protect sockets created by a native C engine (see ADR-2).
+
+### ADR-2: Hev Socks5 Tunnel — approved as PoC candidate, not production engine
+
+License review (initial, acceptable): hev-socks5-tunnel, hev-task-system, hev/yaml, hev-socks5-core are MIT; lwIP is BSD-3-Clause. Versions must be pinned and copyright/license notices preserved in the final release.
+
+Two open proofs gate any production adoption (PR-03):
+
+1. **Native socket bypass.** Hev's JNI surface (`TProxyStartService`, `TProxyStopService`, `TProxyIsRunning`, `TProxyGetStats`) exposes no `VpnService.protect()` callback, and its `socks5.mark` option relies on Linux socket marks/routing rules, which must not be assumed equivalent to Android `protect()`. The PoC must prove either that Hev's connections to the local SOCKS5 never enter the TUN/loop, or add a JNI/native protection mechanism that calls Android protection before connect.
+2. **UDP relay in the Go forwarder.** Hev supports UDP, but the current local SOCKS5 server handles `CONNECT` only, without `UDP ASSOCIATE`. Full-device VPN requires implementing UDP relay in the Go forwarder and verifying upstream compatibility. UDP must never be advertised for HTTP/HTTPS proxy sources.
+
+If either proof fails, re-evaluate the engine instead of building dangerous workarounds around it.
+
+### ADR-3: DNS
+
+Intercept DNS inside the TUN and use Hev `mapdns` as the initial path, resolving via the SOCKS5/upstream rather than direct DNS on the underlying network. Must be proven by a real DNS-leak test.
+
+### ADR-4: Google Play
+
+Keep the project Play-eligible without making Play publication an MVP condition. First release may be a standalone APK. Play targeting requires VpnService policy compliance (disclosure, encrypted tunnel endpoint traffic, declaration) and `targetSdk` 36+ for submissions after 2026-08-31.
+
+### ADR-5: Keystore user-authentication binding — deferred
+
+Do not enable `setUserAuthenticationRequired(true)` before a trustworthy recovery mechanism exists. The current `BiometricGate` success must not be treated as proof the Keystore key itself is auth-bound. First: typed key-loss errors, no silent replacement key, suitable recovery/migration design (Issue #2).
+
+### PR-02 scope approval
+
+PR-02 (Android VPN foundation) may start on `feature/android-vpn-foundation`: VpnService + manifest, system consent, TUN creation with safe FD ownership, foreground notification, connect/disconnect/revoke/failure states, `onRevoke()` cleanup, abstract `TunnelEngine` (no Hev inside the service), lifecycle/idempotent-stop/revoke tests. Go core and CLI unchanged functionally. Exit gate: service starts, creates TUN, and closes cleanly on a real Android device. Engine proof, UDP path, and native socket protection are PR-03 gates, not PR-02.
 
 Priority order: baseline → session contracts → TUN-to-SOCKS5 PoC on a real Android device → UDP and provider integration. This avoids building a polished VPN UI on top of an incomplete network path.
