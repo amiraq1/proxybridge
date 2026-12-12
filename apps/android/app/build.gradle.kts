@@ -8,6 +8,7 @@ plugins {
 android {
     namespace = "com.amiraq1.proxybridge"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.amiraq1.proxybridge"
@@ -43,6 +44,19 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    // Hev Socks5 Tunnel (PR-03): pinned submodule, built from source.
+    externalNativeBuild {
+        ndkBuild {
+            path = file("../third-party/hev-socks5-tunnel/Android.mk")
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            java.srcDirs("src/main/java", "../third-party/hev-socks5-tunnel/android")
+        }
     }
 
     testOptions {
