@@ -48,16 +48,17 @@ type bridgeOptions struct {
 // All exported types and method signatures obey gomobile bind constraints
 // (only string, []byte, int64, bool, error, and *Bridge).
 type Bridge struct {
-	mu        sync.RWMutex
-	dbPath    string
-	vaultPath string
-	store     *storage.SQLiteStore
-	vault     *secrets.VaultStore
-	service   *core.Service
-	diagOpts  proxy.ForwarderOptions
-	protector SocketProtector
-	sessions  map[string]*proxySession
-	closed    bool
+	mu         sync.RWMutex
+	sessionsMu sync.Mutex
+	dbPath     string
+	vaultPath  string
+	store      *storage.SQLiteStore
+	vault      *secrets.VaultStore
+	service    *core.Service
+	diagOpts   proxy.ForwarderOptions
+	protector  SocketProtector
+	sessions   map[string]*proxySession
+	closed     bool
 }
 
 // NewBridge opens SQLite state at dbPath, wires core and providers, and initializes
@@ -163,25 +164,35 @@ func (b *Bridge) Unlock(passphrase string) error {
 }
 
 // Lock clears the decrypted vault master key from memory.
+// Acquires b.mu then sessionsMu to avoid deadlock with session operations.
 func (b *Bridge) Lock() error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.sessionsMu.Lock()
 	if b == nil || b.closed {
+		b.sessionsMu.Unlock()
+		b.mu.Unlock()
 		return pberrors.NewGeneral("bridge is closed", nil)
 	}
 	b.stopAllSessionsLocked()
+	b.sessionsMu.Unlock()
+	b.mu.Unlock()
 	return b.vault.Lock()
 }
 
 // Close locks the encrypted vault and closes the SQLite store.
+// Acquires b.mu then sessionsMu to avoid deadlock with session operations.
 func (b *Bridge) Close() error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.sessionsMu.Lock()
 	if b == nil || b.closed {
+		b.sessionsMu.Unlock()
+		b.mu.Unlock()
 		return nil
 	}
 	b.closed = true
 	b.stopAllSessionsLocked()
+	b.sessionsMu.Unlock()
+	b.mu.Unlock()
 	var lockErr error
 	if b.vault != nil {
 		lockErr = b.vault.Lock()

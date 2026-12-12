@@ -52,10 +52,6 @@ type DNSLookupFunc func(ctx context.Context, host string) ([]netip.Addr, error)
 // connect (RFC-004 ADR-1). Returning false refuses the connection; no
 // unprotected attempt is ever made. Implemented by Kotlin via
 // VpnService.protect(fd) on Android.
-type SocketProtector interface {
-	Protect(fd int) bool
-}
-
 type ForwarderOptions struct {
 	SocketProtector      SocketProtector
 	AllowLoopbackForTest bool
@@ -65,6 +61,14 @@ type ForwarderOptions struct {
 	AllowedCIDRs       []netip.Prefix
 	DialTimeout        time.Duration
 	LookupIPs          DNSLookupFunc
+}
+
+// SocketProtector protects an upstream socket from VPN routing before
+// connect (RFC-004 ADR-1). Returning false refuses the connection; no
+// unprotected attempt is ever made. Implemented by Kotlin via
+// VpnService.protect(fd) on Android.
+type SocketProtector interface {
+	Protect(fd int) bool
 }
 
 // Forwarder is an ephemeral, authenticated local HTTP/CONNECT + SOCKS5 proxy bound to 127.0.0.1:0.
