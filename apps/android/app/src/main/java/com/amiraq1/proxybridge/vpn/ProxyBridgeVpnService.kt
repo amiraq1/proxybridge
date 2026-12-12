@@ -59,6 +59,15 @@ class ProxyBridgeVpnService : VpnService() {
                     config.ipv6Address?.let { addAddress(it, config.ipv6PrefixLength) }
                     config.dnsServers.forEach { addDnsServer(it) }
                     config.routes.forEach { addRoute(it.address, it.prefixLength) }
+                    // Belt and braces for loopback (ADR-2): explicit
+                    // exclusion where the platform supports it (API 33+);
+                    // TunnelConfig already refuses loopback-covering routes
+                    // on every API level.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        excludeRoute(android.net.IpPrefix(
+                            java.net.InetAddress.getByName("127.0.0.0"), 8,
+                        ))
+                    }
                     setBlocking(config.blocking)
                 }
                 .establish()

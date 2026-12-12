@@ -152,7 +152,7 @@ func ParseSOCKS5Request(r io.Reader) (byte, string, uint16, error) {
 		return 0, "", 0, err
 	}
 	port := binary.BigEndian.Uint16(portBuf[:])
-	if port == 0 {
+	if port == 0 && cmd != 0x03 { // UDP ASSOCIATE may carry 0.0.0.0:0
 		return 0, "", 0, errors.New("proxy: invalid socks5 port 0")
 	}
 	return cmd, host, port, nil
@@ -222,6 +222,10 @@ func (f *Forwarder) handleSOCKS5Conn(conn net.Conn) {
 	cmd, host, port, err := ParseSOCKS5Request(br)
 	if err != nil {
 		_, _ = conn.Write(socks5ReplyPacket(socks5RepGeneralFailure))
+		return
+	}
+	if cmd == socks5CmdUDPAssociate {
+		f.handleUDPAssociate(conn, br, host, port)
 		return
 	}
 	if cmd != socks5CmdConnect {

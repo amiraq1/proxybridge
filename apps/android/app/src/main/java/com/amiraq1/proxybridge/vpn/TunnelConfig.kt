@@ -24,12 +24,26 @@ data class TunnelConfig(
     val routes: List<Route> = emptyList(),
     val blocking: Boolean = true,
 ) {
-    data class Route(val address: String, val prefixLength: Int)
+    data class Route(val address: String, val prefixLength: Int) {
+        fun coversLoopback(): Boolean {
+            val octets = address.split(".").mapNotNull { it.toIntOrNull() }
+            if (octets.size != 4) return prefixLength == 0
+            if (prefixLength == 0) return true
+            if (prefixLength <= 8) return (octets[0] shr (8 - prefixLength)) == (127 shr (8 - prefixLength))
+            return octets[0] == 127
+        }
+    }
 
     init {
         require(mtu in 576..9000) { "MTU out of range: $mtu" }
         require(ipv4PrefixLength in 0..32) { "IPv4 prefix out of range" }
         require(ipv6PrefixLength in 0..128) { "IPv6 prefix out of range" }
+        // Loopback must never be TUN-routed: the local Go session and Hev
+        // talk over 127.0.0.1 (RFC-004 ADR-2). A route covering
+        // 127.0.0.0/8 would loop that traffic into the tunnel.
+        require(routes.none { it.coversLoopback() }) {
+            "Routes must not cover 127.0.0.0/8"
+        }
     }
 }
 
