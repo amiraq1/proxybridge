@@ -120,12 +120,18 @@ func (b *Bridge) StartProxySessionJSON(proxyID, optionsJSON string) string {
 		fwdOpts.SocketProtector = protectorAdapter{p: protector}
 	}
 	var fwd *proxy.Forwarder
+	// udp_associate capability: only true when the upstream credential is a
+	// SOCKS5 proxy (socks5/socks5h), per RFC-004 §5 and the PR-05 requirement.
+	var udpAssociate bool
 	ctx, cancel := context.WithTimeout(context.Background(), localOpTimeout)
 	defer cancel()
 	err := b.service.WithProxyCredential(ctx, bridgeActor, proxyID,
 		func(cred provider.ResolvedCredential) error {
 			var err error
 			fwd, err = proxy.StartForwarder(cred, fwdOpts)
+			if cred.Protocol == provider.ProtocolSOCKS5 {
+				udpAssociate = true
+			}
 			return err
 		})
 	if err != nil {
@@ -187,7 +193,7 @@ func (b *Bridge) StartProxySessionJSON(proxyID, optionsJSON string) string {
 		"expires_at":   sess.expiresAt.UTC().Format(time.RFC3339),
 		"capabilities": map[string]any{
 			"socket_protection": sess.protected,
-			"udp_associate":     true,
+			"udp_associate":     udpAssociate,
 		},
 	}, nil, nil)
 }

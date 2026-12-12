@@ -1,5 +1,6 @@
 package com.amiraq1.proxybridge.vpn
 
+import com.amiraq1.proxybridge.bridge.BridgeGateway
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,6 +15,12 @@ class VpnSessionManager {
 
     private val _status = MutableStateFlow(VpnStatus())
     val status: StateFlow<VpnStatus> = _status.asStateFlow()
+
+    /** BridgeGateway instance retained for service lifetime. Set by VpnController companion provider. */
+    private var _gateway: BridgeGateway? = null
+    val gateway: BridgeGateway?
+        get() = _gateway
+        set(g) { _gateway = g }
 
     @Synchronized
     fun onPermissionRequested() {

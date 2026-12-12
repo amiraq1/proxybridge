@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
  */
 class VpnController(
     private val sessionManager: VpnSessionManager = VpnSessionManager.shared,
+    private val bridgeGateway: BridgeGateway? = null,
 ) {
 
     fun prepareIntent(context: Context): Intent? {
@@ -32,6 +33,7 @@ class VpnController(
             putExtra(ProxyBridgeVpnService.EXTRA_IPV4, config.ipv4Address)
             putExtra(ProxyBridgeVpnService.EXTRA_IPV4_PREFIX, config.ipv4PrefixLength)
             putExtra(ProxyBridgeVpnService.EXTRA_DNS, config.dnsServers.toTypedArray())
+            putExtra(ProxyBridgeVpnService.EXTRA_PROXY_ID, config.proxyId)
         }
         ContextCompat.startForegroundService(context, intent)
     }

@@ -54,6 +54,7 @@ class MainActivity : FragmentActivity() {
 
         vaultKeyManager = VaultKeyManager.create(applicationContext)
         val gateway = GomobileBridgeGateway.open(dbPath, vaultPath, "")
+        VpnSessionManager.shared.gateway = gateway
         repository = ProxyBridgeRepository(gateway)
 
         setContent {
