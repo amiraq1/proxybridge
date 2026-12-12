@@ -40,11 +40,13 @@ class ProxyBridgeVpnService : VpnService() {
                 return@synchronized failLocked(VpnFailureReason.UNKNOWN, "VPN gateway not initialized")
             }
             bridge?.setSocketProtector(socketProtector)
+            var establishError: String? = null
             val fd = try {
                 establishTun(config)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                establishError = "${e.javaClass.simpleName}: ${e.message}"
                 null
-            } ?: return@synchronized failLocked(VpnFailureReason.TUN_ESTABLISH_FAILED)
+            } ?: return@synchronized failLocked(VpnFailureReason.TUN_ESTABLISH_FAILED, establishError)
             tunFd = fd
             startForegroundWithNotification()
 
@@ -88,7 +90,9 @@ class ProxyBridgeVpnService : VpnService() {
             } else {
                 config.routes.forEach { addRoute(it.address, it.prefixLength) }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                (config.proxyId.isNotEmpty() || config.routes.isNotEmpty())
+            ) {
                 excludeRoute(IpPrefix(InetAddress.getByName("127.0.0.0"), 8))
             }
             setBlocking(config.blocking)

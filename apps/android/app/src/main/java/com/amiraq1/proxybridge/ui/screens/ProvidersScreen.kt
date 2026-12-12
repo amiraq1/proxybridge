@@ -64,6 +64,7 @@ import com.amiraq1.proxybridge.ui.components.SegmentedOptionRow
 import com.amiraq1.proxybridge.ui.components.StatusChip
 import com.amiraq1.proxybridge.ui.components.StatusTone
 import com.amiraq1.proxybridge.ui.theme.Dimens
+import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTextStyles
 import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTheme
 import java.util.Locale
 
@@ -439,6 +440,7 @@ private fun AddProviderBottomSheet(
                         touched = true
                         token = it
                     },
+                    textStyle = ProxyBridgeTextStyles.MonospaceMeta,
                     label = { Text(stringResource(R.string.prov_field_token)) },
                     visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -478,6 +480,12 @@ private fun AddProviderBottomSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+
+            Text(
+                text = stringResource(R.string.prov_next_step_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

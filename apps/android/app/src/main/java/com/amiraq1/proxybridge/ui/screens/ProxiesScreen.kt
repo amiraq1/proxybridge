@@ -3,6 +3,7 @@ package com.amiraq1.proxybridge.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,20 +17,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -39,6 +46,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -142,7 +150,9 @@ fun ProxiesScreen(
     onImportWireGuardProfile: (providerId: String, label: String, confText: String) -> Unit,
     onTestProxy: (proxyId: String) -> Unit,
     onDeleteProxy: (proxyId: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    listState: LazyListState = rememberLazyListState(),
+    onSelectProxy: (String?) -> Unit = {}
 ) {
     var selectedFilter by rememberSaveable { mutableStateOf(ProxyProviderFilter.All) }
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
@@ -251,19 +261,25 @@ fun ProxiesScreen(
             }
 
             is ProxiesUiState.Content -> {
-                ui.lastTestResult?.let { test ->
-                    LastTestResultStrip(test = test)
-                }
-
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = Dimens.Space2),
                     verticalArrangement = Arrangement.spacedBy(Dimens.CardGap)
                 ) {
                     items(ui.proxies, key = { it.proxyId }) { proxy ->
+                        val lastResult = state.proxyTestResults[proxy.proxyId]
+                            ?: ui.lastTestResult?.takeIf { it.proxyId == proxy.proxyId }
                         ProxyCard(
                             proxy = proxy,
-                            isBusy = state.isBusy,
+                            isSelected = state.selectedProxyId == proxy.proxyId,
+                            isTesting = proxy.proxyId in state.testingProxyIds,
+                            isInitializing = state.isInitializing,
+                            lastTestResult = lastResult,
+                            onSelect = {
+                                val next = if (state.selectedProxyId == proxy.proxyId) null else proxy.proxyId
+                                onSelectProxy(next)
+                            },
                             onTest = { onTestProxy(proxy.proxyId) },
                             onDeleteRequest = { pendingDeleteProxyId = proxy.proxyId }
                         )
@@ -322,70 +338,13 @@ fun ProxiesScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LastTestResultStrip(test: ProxyTestResult) {
-    ProxyBridgeCard(
-        prominent = true,
-        tone = if (test.reachable) StatusTone.Healthy else StatusTone.Destructive
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(Dimens.Space1)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.proxy_last_test_heading),
-                    style = MaterialTheme.typography.titleSmall
-                )
-                StatusChip(
-                    label = stringResource(
-                        if (test.reachable) R.string.proxy_reachable else R.string.proxy_unreachable
-                    ),
-                    tone = if (test.reachable) StatusTone.Healthy else StatusTone.Destructive
-                )
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(Dimens.Space1Half),
-                verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
-            ) {
-                ProtocolPill(protocol = test.protocol)
-                Column {
-                    Text(
-                        text = stringResource(R.string.proxy_latency_label),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = stringResource(R.string.proxy_latency_ms_fmt, test.latencyMs),
-                        style = ProxyBridgeTextStyles.MonospaceMeta
-                    )
-                }
-                Column {
-                    Text(
-                        text = stringResource(R.string.proxy_exit_ip_label),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = test.exitIp?.ifBlank { null } ?: stringResource(R.string.proxy_not_available),
-                        style = ProxyBridgeTextStyles.MonospaceMeta
-                    )
-                }
-                HandleText(
-                    label = stringResource(R.string.proxy_id_label),
-                    value = test.proxyId
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
 private fun ProxyCard(
     proxy: ProxySummary,
-    isBusy: Boolean,
+    isSelected: Boolean,
+    isTesting: Boolean,
+    isInitializing: Boolean,
+    lastTestResult: ProxyTestResult?,
+    onSelect: () -> Unit,
     onTest: () -> Unit,
     onDeleteRequest: () -> Unit
 ) {
@@ -395,15 +354,66 @@ private fun ProxyCard(
         "error", "drifted" -> StatusTone.Destructive
         else -> StatusTone.Neutral
     }
-    val ext = MaterialTheme.extendedColors
     val displayTitle = proxy.label?.ifBlank { null } ?: truncateHandle(proxy.proxyId)
+    val isWireGuard = proxy.protocol.equals("wireguard", ignoreCase = true)
+    var menuExpanded by remember { mutableStateOf(false) }
 
-    ProxyBridgeCard {
+    ProxyBridgeCard(
+        prominent = isSelected,
+        tone = if (isSelected) StatusTone.Healthy else null,
+        onClick = onSelect
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(Dimens.Space1)) {
-            Text(
-                text = displayTitle,
-                style = MaterialTheme.typography.titleMedium
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = displayTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        enabled = !isInitializing,
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = Dimens.MinTouchTarget,
+                            minHeight = Dimens.MinTouchTarget
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = stringResource(R.string.cd_proxy_more_actions, displayTitle)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.action_delete),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDeleteRequest()
+                            }
+                        )
+                    }
+                }
+            }
 
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap),
@@ -411,11 +421,65 @@ private fun ProxyCard(
             ) {
                 ProtocolPill(protocol = proxy.protocol)
                 StatusChip(label = proxy.status, tone = statusTone)
+                if (isSelected) {
+                    StatusChip(
+                        label = stringResource(R.string.proxy_selected_badge),
+                        tone = StatusTone.Healthy,
+                        icon = Icons.Filled.CheckCircle
+                    )
+                }
                 proxy.locationCode?.takeIf { it.isNotBlank() }?.let { loc ->
                     StatusChip(
                         label = stringResource(R.string.proxy_location_fmt, loc),
                         tone = StatusTone.Neutral
                     )
+                }
+            }
+
+            // Per-proxy test status: Not tested / Testing / Passed / Failed (text + icon, not color alone).
+            if (!isWireGuard) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    when {
+                        isTesting -> {
+                            StatusChip(
+                                label = stringResource(R.string.proxy_action_testing),
+                                tone = StatusTone.Pending
+                            )
+                        }
+                        lastTestResult != null -> {
+                            StatusChip(
+                                label = stringResource(
+                                    if (lastTestResult.reachable) R.string.proxy_reachable else R.string.proxy_unreachable
+                                ),
+                                tone = if (lastTestResult.reachable) StatusTone.Healthy else StatusTone.Destructive
+                            )
+                            if (lastTestResult.latencyMs > 0) {
+                                Text(
+                                    text = stringResource(R.string.proxy_latency_ms_fmt, lastTestResult.latencyMs),
+                                    style = ProxyBridgeTextStyles.MonospaceMeta,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.align(Alignment.CenterVertically)
+                                )
+                            }
+                            lastTestResult.exitIp?.takeIf { it.isNotBlank() }?.let { ip ->
+                                Text(
+                                    text = ip,
+                                    style = ProxyBridgeTextStyles.MonospaceMeta,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.align(Alignment.CenterVertically)
+                                )
+                            }
+                        }
+                        else -> {
+                            StatusChip(
+                                label = stringResource(R.string.proxy_test_not_run),
+                                tone = StatusTone.Neutral
+                            )
+                        }
+                    }
                 }
             }
 
@@ -435,48 +499,32 @@ private fun ProxyCard(
                 }
             }
 
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
-            ) {
-                if (!proxy.protocol.equals("wireguard", ignoreCase = true)) {
-                    FilledTonalButton(
-                        onClick = onTest,
-                        enabled = !isBusy,
-                        modifier = Modifier.defaultMinSize(minHeight = Dimens.MinTouchTarget)
-                    ) {
+            if (!isWireGuard) {
+                FilledTonalButton(
+                    onClick = onTest,
+                    enabled = !isTesting && !isInitializing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = Dimens.MinTouchTarget)
+                ) {
+                    if (isTesting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(Dimens.IconSmall),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
                         Icon(
                             Icons.Filled.PlayArrow,
                             contentDescription = null,
                             modifier = Modifier.size(Dimens.IconSmall)
                         )
-                        Spacer(Modifier.width(Dimens.SpaceHalf))
-                        Text(stringResource(R.string.proxy_action_test))
                     }
-                } else {
-                    Spacer(Modifier.width(Dimens.Space1))
-                }
-
-                OutlinedButton(
-                    onClick = onDeleteRequest,
-                    enabled = !isBusy,
-                    border = BorderStroke(
-                        Dimens.BorderWidth,
-                        ext.destructive.accent.copy(alpha = 0.60f)
-                    ),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
-                    ),
-                    modifier = Modifier.defaultMinSize(minHeight = Dimens.MinTouchTarget)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Delete,
-                        contentDescription = null,
-                        modifier = Modifier.size(Dimens.IconSmall)
-                    )
                     Spacer(Modifier.width(Dimens.SpaceHalf))
-                    Text(stringResource(R.string.action_delete))
+                    Text(
+                        stringResource(
+                            if (isTesting) R.string.proxy_action_testing else R.string.proxy_action_test
+                        )
+                    )
                 }
             }
         }
@@ -619,6 +667,7 @@ private fun ImportResourceDialog(
                 OutlinedTextField(
                     value = payload,
                     onValueChange = { payload = it },
+                    textStyle = ProxyBridgeTextStyles.MonospaceMeta,
                     label = {
                         Text(
                             stringResource(

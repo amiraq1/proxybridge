@@ -5,15 +5,12 @@ import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amiraq1.proxybridge.bridge.GomobileBridgeGateway
 import com.amiraq1.proxybridge.data.ProxyBridgeRepository
@@ -27,10 +24,6 @@ import com.amiraq1.proxybridge.ui.screens.DashboardScreen
 import com.amiraq1.proxybridge.ui.screens.DiagnosticsScreen
 import com.amiraq1.proxybridge.ui.screens.ProvidersScreen
 import com.amiraq1.proxybridge.ui.screens.ProxiesScreen
-import com.amiraq1.proxybridge.ui.screens.VpnDiagnosticCard
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.ui.Modifier
 import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTheme
 import com.amiraq1.proxybridge.ui.truncateParamsHash
 import com.amiraq1.proxybridge.vpn.VpnSessionManager
@@ -38,8 +31,8 @@ import java.io.File
 
 class MainActivity : FragmentActivity() {
 
-    private lateinit var vaultKeyManager: VaultKeyManager
-    private lateinit var repository: ProxyBridgeRepository
+    @Volatile
+    private var vaultKeyManager: VaultKeyManager? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,27 +42,33 @@ class MainActivity : FragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE
         )
 
-        val stateDir = File(filesDir, "proxybridge").apply { mkdirs() }
-        val dbPath = File(stateDir, "proxybridge.db").absolutePath
-        val vaultPath = File(stateDir, "vault.enc").absolutePath
-
-        vaultKeyManager = VaultKeyManager.create(applicationContext)
-        val gateway = GomobileBridgeGateway.open(dbPath, vaultPath, "")
-        VpnSessionManager.shared.gateway = gateway
-        repository = ProxyBridgeRepository(gateway)
+        val appContext = applicationContext
+        val stateDir = File(filesDir, "proxybridge")
 
         setContent {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                ProxyBridgeTheme {
-                    val vm: ProxyBridgeViewModel = viewModel(
-                        factory = ProxyBridgeViewModel.Factory(repository)
+            ProxyBridgeTheme {
+                val vm: ProxyBridgeViewModel = viewModel(
+                    factory = ProxyBridgeViewModel.Factory(
+                        repositoryProvider = {
+                            stateDir.mkdirs()
+                            val dbPath = File(stateDir, "proxybridge.db").absolutePath
+                            val vaultPath = File(stateDir, "vault.enc").absolutePath
+                            // Preserve exact initialization order off the main thread.
+                            val keyManager = VaultKeyManager.create(appContext)
+                            vaultKeyManager = keyManager
+                            val gateway = GomobileBridgeGateway.open(dbPath, vaultPath, "")
+                            VpnSessionManager.shared.gateway = gateway
+                            ProxyBridgeRepository(gateway)
+                        }
                     )
-                    ProxyBridgeApp(
-                        activity = this@MainActivity,
-                        vaultKeyManager = vaultKeyManager,
-                        viewModel = vm
-                    )
-                }
+                )
+                ProxyBridgeApp(
+                    activity = this@MainActivity,
+                    vaultKeyManagerProvider = {
+                        vaultKeyManager ?: VaultKeyManager.create(appContext).also { vaultKeyManager = it }
+                    },
+                    viewModel = vm
+                )
             }
         }
     }
@@ -78,11 +77,12 @@ class MainActivity : FragmentActivity() {
 @Composable
 private fun ProxyBridgeApp(
     activity: FragmentActivity,
-    vaultKeyManager: VaultKeyManager,
+    vaultKeyManagerProvider: () -> VaultKeyManager,
     viewModel: ProxyBridgeViewModel
 ) {
-    val state by viewModel.uiState.collectAsState()
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
     var currentTab by rememberSaveable { mutableStateOf(NavDestination.Dashboard) }
+    val proxiesListState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     ProxyBridgeShell(
         state = state,
@@ -105,7 +105,7 @@ private fun ProxyBridgeApp(
                 ),
                 onAuthenticated = {
                     viewModel.confirmActiveChallengeAfterBiometric(
-                        unlockPassphraseProvider = { vaultKeyManager.getOrCreatePassphrase() }
+                        unlockPassphraseProvider = { vaultKeyManagerProvider().getOrCreatePassphrase() }
                     )
                 },
                 onRejected = { msg -> viewModel.cancelBiometricPrompt(msg) }
@@ -114,10 +114,7 @@ private fun ProxyBridgeApp(
         onDeferActiveChallenge = { viewModel.dismissActiveChallenge() }
     ) { activeTab ->
         when (activeTab) {
-            NavDestination.Dashboard -> Column {
-                VpnDiagnosticCard(proxies = state.proxies)
-                Box(modifier = Modifier.weight(1f)) {
-                DashboardScreen(
+            NavDestination.Dashboard -> DashboardScreen(
                 state = state,
                 onUnlockVault = {
                     viewModel.beginBiometricPrompt()
@@ -126,17 +123,17 @@ private fun ProxyBridgeApp(
                         title = activity.getString(R.string.bio_unlock_title),
                         subtitle = activity.getString(R.string.bio_unlock_subtitle),
                         onAuthenticated = {
-                            viewModel.unlockVault { vaultKeyManager.getOrCreatePassphrase() }
+                            viewModel.unlockVault { vaultKeyManagerProvider().getOrCreatePassphrase() }
                         },
                         onRejected = { msg -> viewModel.cancelBiometricPrompt(msg) }
                     )
                 },
                 onLockVault = { viewModel.lockVault() },
                 onVerifyAudit = { viewModel.verifyAudit() },
-                onNavigateToApprovals = { currentTab = NavDestination.Approvals }
-                )
-                }
-            }
+                onNavigateToProxies = { currentTab = NavDestination.Proxies },
+                onNavigateToApprovals = { currentTab = NavDestination.Approvals },
+                onRetry = { viewModel.refreshAll() }
+            )
 
             NavDestination.Providers -> ProvidersScreen(
                 state = state,
@@ -146,6 +143,8 @@ private fun ProxyBridgeApp(
 
             NavDestination.Proxies -> ProxiesScreen(
                 state = state,
+                listState = proxiesListState,
+                onSelectProxy = { pxId -> viewModel.selectProxy(pxId) },
                 onCreateHTTPSProxy = { pId, label, loc, unique ->
                     viewModel.createHTTPSProxy(pId, label, loc, unique)
                 },
@@ -177,7 +176,7 @@ private fun ProxyBridgeApp(
                         onAuthenticated = {
                             viewModel.approvePendingItemAfterBiometric(
                                 approvalId = approvalId,
-                                unlockPassphraseProvider = { vaultKeyManager.getOrCreatePassphrase() }
+                                unlockPassphraseProvider = { vaultKeyManagerProvider().getOrCreatePassphrase() }
                             )
                         },
                         onRejected = { msg -> viewModel.cancelBiometricPrompt(msg) }

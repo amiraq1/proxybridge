@@ -43,7 +43,7 @@ class ShellComposeUiTest {
     val composeTestRule = createComposeRule()
 
     @Test
-    fun forcesLtrUnderArabicLocaleAndKeepsNavLabelsSingleLine() {
+    fun followsRtlUnderArabicLocaleAndKeepsNavLabelsSingleLine() {
         val originalLocale = Locale.getDefault()
         Locale.setDefault(Locale("ar"))
         var observedLayoutDirection: LayoutDirection? = null
@@ -84,7 +84,7 @@ class ShellComposeUiTest {
                 }
             }
 
-            assertEquals(LayoutDirection.Ltr, observedLayoutDirection)
+            assertEquals(LayoutDirection.Rtl, observedLayoutDirection)
 
             val navTags = listOf(
                 "nav_label_dashboard",
@@ -97,7 +97,7 @@ class ShellComposeUiTest {
                 val node = composeTestRule.onNodeWithTag(tag, useUnmergedTree = true)
                 node.assertIsDisplayed()
                 val semNode = node.fetchSemanticsNode()
-                assertEquals(LayoutDirection.Ltr, semNode.layoutInfo.layoutDirection)
+                assertEquals(LayoutDirection.Rtl, semNode.layoutInfo.layoutDirection)
 
                 val layoutResults = mutableListOf<TextLayoutResult>()
                 val action = semNode.config[SemanticsActions.GetTextLayoutResult].action
@@ -107,24 +107,19 @@ class ShellComposeUiTest {
                 assertEquals("Nav label $tag must not wrap", 1, layoutResults.first().lineCount)
             }
 
-            // Short label "Diag" in bar vs full "Diagnostics" in title/contentDescription.
-            composeTestRule.onNodeWithText("Diag", useUnmergedTree = true).assertIsDisplayed()
-            composeTestRule.onNodeWithContentDescription("Diagnostics").performClick()
-            composeTestRule.onNodeWithText("Diagnostics").assertIsDisplayed()
+            // Arabic navigation & Security & Scope dialog.
+            composeTestRule.onNodeWithContentDescription("التشخيص").performClick()
+            composeTestRule.onNodeWithTag("nav_diagnostics").assertIsDisplayed()
 
-            // Verify Security & Scope dialog preserves verbatim Phase M6.1 scope note.
-            composeTestRule.onNodeWithContentDescription("Security & Scope").performClick()
-            composeTestRule.onNodeWithText("Scope Note (Phase M6.1)").assertIsDisplayed()
-            composeTestRule.onNodeWithText(
-                "Zero raw secrets cross Go->Kotlin. System-wide Android VpnService and per-app Split Tunneling are deferred to Phase M6.2."
-            ).assertIsDisplayed()
-            composeTestRule.onNodeWithText("Close").performClick()
+            composeTestRule.onNodeWithContentDescription("الأمان والنطاق").performClick()
+            composeTestRule.onNodeWithText("ملاحظة النطاق (Phase M6.1)").assertIsDisplayed()
+            composeTestRule.onNodeWithText("إغلاق").performClick()
 
-            // Verify Approvals empty state stays strictly LTR ("No pending approvals.").
+            // Verify Approvals empty state follows RTL in Arabic locale.
             composeTestRule.onNodeWithTag("nav_approvals").performClick()
-            val emptyNode = composeTestRule.onNodeWithText("No pending approvals.")
+            val emptyNode = composeTestRule.onNodeWithText("لا توجد موافقات معلّقة")
             emptyNode.assertIsDisplayed()
-            assertEquals(LayoutDirection.Ltr, emptyNode.fetchSemanticsNode().layoutInfo.layoutDirection)
+            assertEquals(LayoutDirection.Rtl, emptyNode.fetchSemanticsNode().layoutInfo.layoutDirection)
         } finally {
             Locale.setDefault(originalLocale)
         }

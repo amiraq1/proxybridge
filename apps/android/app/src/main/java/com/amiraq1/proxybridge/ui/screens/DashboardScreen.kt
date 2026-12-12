@@ -16,21 +16,31 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amiraq1.proxybridge.vpn.VpnSessionManager
 import com.amiraq1.proxybridge.R
 import com.amiraq1.proxybridge.model.ApprovalSummary
 import com.amiraq1.proxybridge.model.AuditVerifyResult
@@ -100,7 +110,9 @@ fun DashboardScreen(
     onLockVault: () -> Unit,
     onVerifyAudit: () -> Unit,
     onNavigateToApprovals: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onNavigateToProxies: () -> Unit = {},
+    onRetry: () -> Unit = {}
 ) {
     when (val ui = toDashboardUiState(state)) {
         DashboardUiState.Loading -> {
@@ -111,15 +123,26 @@ fun DashboardScreen(
                 verticalArrangement = Arrangement.spacedBy(Dimens.CardGap)
             ) {
                 ProxyBridgeCard {
-                    Text(
-                        text = stringResource(R.string.dash_vault_title),
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = stringResource(R.string.dash_vault_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Dimens.Space1Half)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(Dimens.ProgressSpinnerSmall),
+                            strokeWidth = Dimens.BorderWidth * 2
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(Dimens.SpaceHalf)) {
+                            Text(
+                                text = stringResource(R.string.dash_vault_title),
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = stringResource(R.string.dash_vault_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -140,6 +163,8 @@ fun DashboardScreen(
                 icon = Icons.Filled.ErrorOutline,
                 title = ui.message,
                 helper = stringResource(R.string.dash_empty_helper),
+                actionLabel = stringResource(R.string.action_retry),
+                onAction = onRetry,
                 modifier = modifier
             )
         }
@@ -147,10 +172,12 @@ fun DashboardScreen(
         is DashboardUiState.Content -> {
             DashboardContent(
                 ui = ui,
+                proxies = state.proxies,
                 isBusy = state.isBusy,
                 onUnlockVault = onUnlockVault,
                 onLockVault = onLockVault,
                 onVerifyAudit = onVerifyAudit,
+                onNavigateToProxies = onNavigateToProxies,
                 onNavigateToApprovals = onNavigateToApprovals,
                 modifier = modifier
             )
@@ -162,14 +189,20 @@ fun DashboardScreen(
 @Composable
 private fun DashboardContent(
     ui: DashboardUiState.Content,
+    proxies: List<com.amiraq1.proxybridge.model.ProxySummary>,
     isBusy: Boolean,
     onUnlockVault: () -> Unit,
     onLockVault: () -> Unit,
     onVerifyAudit: () -> Unit,
+    onNavigateToProxies: () -> Unit,
     onNavigateToApprovals: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val status = ui.status
+    val vpnStatus by VpnSessionManager.shared.status.collectAsStateWithLifecycle()
+    val (vpnLabel, vpnTone) = vpnStateLabelAndTone(vpnStatus.state)
+    var showSecondaryDiagnostics by rememberSaveable { mutableStateOf(false) }
+
     val vaultHeadline: String
     val vaultBadgeLabel: String
     val vaultTone: StatusTone
@@ -251,11 +284,17 @@ private fun DashboardContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    StatusChip(
-                        label = vaultBadgeLabel,
-                        tone = vaultTone,
-                        icon = if (status.vaultUnlocked) null else Icons.Filled.Lock
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(Dimens.ChipGap)) {
+                        StatusChip(
+                            label = vaultBadgeLabel,
+                            tone = vaultTone,
+                            icon = if (status.vaultUnlocked) null else Icons.Filled.Lock
+                        )
+                        StatusChip(
+                            label = vpnLabel,
+                            tone = vpnTone
+                        )
+                    }
                 }
 
                 Text(
@@ -263,11 +302,12 @@ private fun DashboardContent(
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    text = stringResource(R.string.dash_vault_subtitle),
+                    text = "${stringResource(R.string.dash_connection_label)}: $vpnLabel • ${stringResource(R.string.dash_vault_subtitle)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                // Single primary CTA tailored to current vault state.
                 if (!status.vaultUnlocked) {
                     Button(
                         onClick = onUnlockVault,
@@ -285,6 +325,15 @@ private fun DashboardContent(
                         )
                     }
                 } else {
+                    Button(
+                        onClick = onNavigateToProxies,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = Dimens.MinTouchTarget)
+                    ) {
+                        Text(stringResource(R.string.dash_action_view_proxies))
+                    }
                     OutlinedButton(
                         onClick = onLockVault,
                         enabled = !isBusy,
@@ -351,86 +400,114 @@ private fun DashboardContent(
             )
         }
 
-        SectionHeader(title = stringResource(R.string.dash_audit_section))
+        // Secondary level: diagnostics & audit chain (does not crowd the primary action).
+        TextButton(
+            onClick = { showSecondaryDiagnostics = !showSecondaryDiagnostics },
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = Dimens.MinTouchTarget)
+        ) {
+            Text(
+                text = stringResource(
+                    if (showSecondaryDiagnostics) {
+                        R.string.dash_secondary_diagnostics_hide
+                    } else {
+                        R.string.dash_secondary_diagnostics_show
+                    }
+                )
+            )
+            Spacer(Modifier.width(Dimens.SpaceHalf))
+            Icon(
+                imageVector = if (showSecondaryDiagnostics) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = null,
+                modifier = Modifier.size(Dimens.IconSmall)
+            )
+        }
 
-        ProxyBridgeCard {
-            Column(verticalArrangement = Arrangement.spacedBy(Dimens.Space1Half)) {
-                val audit = ui.auditVerify
-                val auditHeadline = when (audit?.valid) {
-                    true -> stringResource(R.string.dash_audit_headline_valid)
-                    false -> stringResource(R.string.dash_audit_headline_mismatch)
-                    null -> stringResource(R.string.dash_audit_headline_unverified)
-                }
-                val auditTone = when (audit?.valid) {
-                    true -> StatusTone.Healthy to stringResource(R.string.dash_audit_verified)
-                    false -> StatusTone.Destructive to stringResource(R.string.dash_audit_tampered)
-                    null -> StatusTone.Neutral to stringResource(R.string.dash_audit_unverified)
-                }
+        if (showSecondaryDiagnostics) {
+            SectionHeader(title = stringResource(R.string.dash_audit_section))
 
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(end = Dimens.Space1)
+            ProxyBridgeCard {
+                Column(verticalArrangement = Arrangement.spacedBy(Dimens.Space1Half)) {
+                    val audit = ui.auditVerify
+                    val auditHeadline = when (audit?.valid) {
+                        true -> stringResource(R.string.dash_audit_headline_valid)
+                        false -> stringResource(R.string.dash_audit_headline_mismatch)
+                        null -> stringResource(R.string.dash_audit_headline_unverified)
+                    }
+                    val auditTone = when (audit?.valid) {
+                        true -> StatusTone.Healthy to stringResource(R.string.dash_audit_verified)
+                        false -> StatusTone.Destructive to stringResource(R.string.dash_audit_tampered)
+                        null -> StatusTone.Neutral to stringResource(R.string.dash_audit_unverified)
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(Dimens.Space1)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Security,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(Dimens.IconMedium)
-                        )
-                        Spacer(Modifier.width(Dimens.Space1))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(end = Dimens.Space1)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Security,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(Dimens.IconMedium)
+                            )
+                            Spacer(Modifier.width(Dimens.Space1))
+                            Text(
+                                text = stringResource(R.string.dash_audit_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        StatusChip(label = auditTone.second, tone = auditTone.first)
+                    }
+
+                    Text(
+                        text = auditHeadline,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+
+                    if (audit != null) {
                         Text(
-                            text = stringResource(R.string.dash_audit_title),
-                            style = MaterialTheme.typography.labelLarge,
+                            text = stringResource(
+                                R.string.dash_audit_stats_fmt,
+                                audit.checkedCount,
+                                audit.lastSeq
+                            ),
+                            style = ProxyBridgeTextStyles.NumericBody,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        audit.lastEntryHash?.takeIf { it.isNotBlank() }?.let { hash ->
+                            HandleText(
+                                label = stringResource(R.string.dash_audit_hash_label),
+                                value = hash
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = stringResource(R.string.dash_audit_helper),
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    StatusChip(label = auditTone.second, tone = auditTone.first)
-                }
 
-                Text(
-                    text = auditHeadline,
-                    style = MaterialTheme.typography.titleMedium
-                )
-
-                if (audit != null) {
-                    Text(
-                        text = stringResource(
-                            R.string.dash_audit_stats_fmt,
-                            audit.checkedCount,
-                            audit.lastSeq
-                        ),
-                        style = ProxyBridgeTextStyles.NumericBody,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    audit.lastEntryHash?.takeIf { it.isNotBlank() }?.let { hash ->
-                        HandleText(
-                            label = stringResource(R.string.dash_audit_hash_label),
-                            value = hash
-                        )
+                    FilledTonalButton(
+                        onClick = onVerifyAudit,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = Dimens.MinTouchTarget)
+                    ) {
+                        Text(stringResource(R.string.dash_audit_action_verify))
                     }
-                } else {
-                    Text(
-                        text = stringResource(R.string.dash_audit_helper),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                FilledTonalButton(
-                    onClick = onVerifyAudit,
-                    enabled = !isBusy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = Dimens.MinTouchTarget)
-                ) {
-                    Text(stringResource(R.string.dash_audit_action_verify))
                 }
             }
+
+            VpnDiagnosticCard(proxies = proxies)
         }
 
         Text(

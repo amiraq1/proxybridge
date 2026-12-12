@@ -304,6 +304,11 @@ private fun ApprovalCard(
             }
 
             if (isPending) {
+                Text(
+                    text = stringResource(R.string.appr_next_step_pending),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 // FlowRow wraps cleanly at 1.3x font scale on narrow phones without button clipping.
                 FlowRow(
                     modifier = Modifier

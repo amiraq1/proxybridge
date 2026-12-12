@@ -7,8 +7,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -22,6 +26,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.amiraq1.proxybridge.model.ApprovalSummary
 import com.amiraq1.proxybridge.model.ProviderSummary
 import com.amiraq1.proxybridge.model.ProxySummary
+import com.amiraq1.proxybridge.model.ProxyTestResult
 import com.amiraq1.proxybridge.model.StatusSummary
 import com.amiraq1.proxybridge.ui.NavDestination
 import com.amiraq1.proxybridge.ui.ProxyBridgeShell
@@ -31,6 +36,7 @@ import com.amiraq1.proxybridge.ui.screens.ApprovalsScreen
 import com.amiraq1.proxybridge.ui.screens.DashboardScreen
 import com.amiraq1.proxybridge.ui.screens.DiagnosticsScreen
 import com.amiraq1.proxybridge.ui.screens.ProvidersScreen
+import com.amiraq1.proxybridge.ui.screens.ProxiesScreen
 import com.amiraq1.proxybridge.ui.theme.LightColorSchemeFallback
 import com.amiraq1.proxybridge.ui.theme.ProxyBridgeTheme
 import org.junit.Assert.assertEquals
@@ -241,5 +247,138 @@ class OperatorUiComposeTest {
         composeTestRule.onNodeWithText("Reject").assertIsDisplayed()
         composeTestRule.onNodeWithText("Approve").performClick()
         assertEquals("apr_dest_1", approvedId)
+    }
+
+    @Test
+    fun proxiesShowsPerProxyTestStatusAndMovesDeleteToOverflowMenu() {
+        var deletedId = ""
+        composeTestRule.setContent {
+            ProxyBridgeTheme(darkTheme = false) {
+                Box(modifier = Modifier.width(360.dp)) {
+                    ProxiesScreen(
+                        state = ProxyBridgeUiState(
+                            hasLoadedInitial = true,
+                            proxies = listOf(
+                                ProxySummary(
+                                    proxyId = "px_tested",
+                                    providerId = "prv_ur",
+                                    track = "hosted_proxy",
+                                    correlationTag = "pb_1",
+                                    protocol = "https",
+                                    label = "Tested Node",
+                                    status = "active"
+                                ),
+                                ProxySummary(
+                                    proxyId = "px_untested",
+                                    providerId = "prv_ur",
+                                    track = "hosted_proxy",
+                                    correlationTag = "pb_2",
+                                    protocol = "socks5",
+                                    label = "Untested Node",
+                                    status = "active"
+                                )
+                            ),
+                            proxyTestResults = mapOf(
+                                "px_tested" to ProxyTestResult(
+                                    proxyId = "px_tested",
+                                    protocol = "https",
+                                    reachable = true,
+                                    latencyMs = 37,
+                                    exitIp = "198.51.100.12"
+                                )
+                            )
+                        ),
+                        onCreateHTTPSProxy = { _, _, _, _ -> },
+                        onImportStandardProxy = { _, _, _ -> },
+                        onImportWireGuardProfile = { _, _, _ -> },
+                        onTestProxy = {},
+                        onDeleteProxy = { deletedId = it }
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithText("Reachable").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Not tested yet").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("More actions for Tested Node").performClick()
+        composeTestRule.onNodeWithText("Delete").performClick()
+        composeTestRule.onNodeWithText("Delete Proxy").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Request Delete").performClick()
+        assertEquals("px_tested", deletedId)
+    }
+
+    @Test
+    fun dashboardErrorShowsRetryActionAndTriggersCallback() {
+        var retried = false
+        composeTestRule.setContent {
+            ProxyBridgeTheme(darkTheme = true) {
+                DashboardScreen(
+                    state = ProxyBridgeUiState(
+                        hasLoadedInitial = true,
+                        errorMessage = "Vault open failed"
+                    ),
+                    onUnlockVault = {},
+                    onLockVault = {},
+                    onVerifyAudit = {},
+                    onNavigateToApprovals = {},
+                    onRetry = { retried = true }
+                )
+            }
+        }
+        composeTestRule.onNodeWithText("Vault open failed").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Retry").performClick()
+        assertTrue(retried)
+    }
+
+    @Test
+    fun proxiesTestingOneProxyLeavesOtherProxiesInteractiveInDarkSmallScreen() {
+        var testedId = ""
+        composeTestRule.setContent {
+            ProxyBridgeTheme(darkTheme = true) {
+                val baseDensity = LocalDensity.current
+                CompositionLocalProvider(
+                    LocalDensity provides Density(density = baseDensity.density, fontScale = 1.3f)
+                ) {
+                    Box(modifier = Modifier.width(320.dp)) {
+                        ProxiesScreen(
+                            state = ProxyBridgeUiState(
+                                hasLoadedInitial = true,
+                                testingProxyIds = setOf("px_busy"),
+                                proxies = listOf(
+                                    ProxySummary(
+                                        proxyId = "px_busy",
+                                        providerId = "prv_ur",
+                                        track = "hosted_proxy",
+                                        correlationTag = "pb_1",
+                                        protocol = "https",
+                                        label = "Busy Node",
+                                        status = "active"
+                                    ),
+                                    ProxySummary(
+                                        proxyId = "px_idle",
+                                        providerId = "prv_ur",
+                                        track = "hosted_proxy",
+                                        correlationTag = "pb_2",
+                                        protocol = "socks5",
+                                        label = "Idle Node",
+                                        status = "active"
+                                    )
+                                )
+                            ),
+                            onCreateHTTPSProxy = { _, _, _, _ -> },
+                            onImportStandardProxy = { _, _, _ -> },
+                            onImportWireGuardProfile = { _, _, _ -> },
+                            onTestProxy = { testedId = it },
+                            onDeleteProxy = {}
+                        )
+                    }
+                }
+            }
+        }
+
+        // One card is testing (status chip + disabled button), the other remains enabled & clickable.
+        composeTestRule.onAllNodesWithText("Testing…", useUnmergedTree = true).assertCountEquals(2)
+        composeTestRule.onNodeWithText("Test").assertIsEnabled().performClick()
+        assertEquals("px_idle", testedId)
     }
 }

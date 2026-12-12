@@ -392,8 +392,17 @@ private fun PendingChallengeDialog(
                     tone = if (isDestructive) StatusTone.Destructive else StatusTone.Pending
                 )
                 Text(
+                    text = stringResource(R.string.appr_what_you_approve_title),
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Text(
                     text = challenge.description,
                     style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = stringResource(R.string.appr_next_step_pending),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
                     text = stringResource(

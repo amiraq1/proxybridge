@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -45,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import com.amiraq1.proxybridge.R
 import com.amiraq1.proxybridge.model.DNSCheckResult
 import com.amiraq1.proxybridge.model.DiagnosticsHistoryItem
@@ -115,7 +119,9 @@ fun DiagnosticsScreen(
     }
 
     var useProxyTarget by rememberSaveable { mutableStateOf(false) }
-    var selectedProxyId by rememberSaveable { mutableStateOf("") }
+    var selectedProxyId by rememberSaveable(state.selectedProxyId) {
+        mutableStateOf(state.selectedProxyId.orEmpty())
+    }
     var compareDirect by rememberSaveable { mutableStateOf(true) }
     var samples by rememberSaveable { mutableLongStateOf(3L) }
 
@@ -124,7 +130,7 @@ fun DiagnosticsScreen(
         activeProxies.any { it.proxyId == selectedProxyId } -> selectedProxyId
         else -> activeProxies.firstOrNull()?.proxyId.orEmpty()
     }
-    val canRun = !state.isBusy && (!useProxyTarget || effectiveProxyId.isNotBlank())
+    val canRun = !state.isRunningDiagnostics && !state.isInitializing && (!useProxyTarget || effectiveProxyId.isNotBlank())
     val ui = toDiagnosticsUiState(state)
 
     LazyColumn(
@@ -132,25 +138,25 @@ fun DiagnosticsScreen(
         contentPadding = PaddingValues(horizontal = Dimens.ScreenHorizontal, vertical = Dimens.ScreenVertical),
         verticalArrangement = Arrangement.spacedBy(Dimens.CardGap)
     ) {
-        item(key = "controls") {
-            DiagnosticsControlsCard(
-                activeProxies = activeProxies,
-                useProxyTarget = useProxyTarget,
-                effectiveProxyId = effectiveProxyId,
-                samples = samples,
-                compareDirect = compareDirect,
-                canRun = canRun,
-                onSelectTargetMode = { proxyMode ->
-                    useProxyTarget = proxyMode
-                    if (proxyMode && selectedProxyId.isBlank()) {
-                        selectedProxyId = activeProxies.firstOrNull()?.proxyId.orEmpty()
+        // Summary first: show running / latest / empty / error status before controls.
+        if (state.isRunningDiagnostics) {
+            item(key = "running_banner") {
+                ProxyBridgeCard(prominent = true, tone = StatusTone.Pending) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Dimens.Space1Half)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(Dimens.ProgressSpinnerSmall),
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = stringResource(R.string.diag_state_testing),
+                            style = MaterialTheme.typography.titleSmall
+                        )
                     }
-                },
-                onSelectProxy = { selectedProxyId = it },
-                onSelectSamples = { samples = it },
-                onToggleCompareDirect = { compareDirect = it },
-                onRun = { onRunDiagnostics(effectiveProxyId, samples, compareDirect) }
-            )
+                }
+            }
         }
 
         when (ui) {
@@ -178,12 +184,33 @@ fun DiagnosticsScreen(
             }
 
             DiagnosticsUiState.Empty -> {
-                item(key = "empty") {
-                    EmptyState(
-                        icon = Icons.Filled.Speed,
-                        title = stringResource(R.string.diag_empty_title),
-                        helper = stringResource(R.string.diag_empty_helper)
-                    )
+                if (!state.isRunningDiagnostics) {
+                    item(key = "empty") {
+                        ProxyBridgeCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.diag_empty_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StatusChip(
+                                    label = stringResource(R.string.diag_empty_title),
+                                    tone = StatusTone.Neutral,
+                                    icon = Icons.Filled.Speed
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.diag_empty_helper),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = Dimens.Space1)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -193,15 +220,36 @@ fun DiagnosticsScreen(
                         LatestDiagnosticsCard(report = rep)
                     }
                 }
+            }
+        }
 
-                if (ui.history.isNotEmpty()) {
-                    item(key = "history_header") {
-                        SectionHeader(title = stringResource(R.string.diag_history_heading))
+        item(key = "controls") {
+            DiagnosticsControlsCard(
+                activeProxies = activeProxies,
+                useProxyTarget = useProxyTarget,
+                effectiveProxyId = effectiveProxyId,
+                samples = samples,
+                compareDirect = compareDirect,
+                canRun = canRun,
+                onSelectTargetMode = { proxyMode ->
+                    useProxyTarget = proxyMode
+                    if (proxyMode && selectedProxyId.isBlank()) {
+                        selectedProxyId = activeProxies.firstOrNull()?.proxyId.orEmpty()
                     }
-                    items(ui.history, key = { it.id }) { item ->
-                        DiagnosticsHistoryCard(item = item)
-                    }
-                }
+                },
+                onSelectProxy = { selectedProxyId = it },
+                onSelectSamples = { samples = it },
+                onToggleCompareDirect = { compareDirect = it },
+                onRun = { onRunDiagnostics(effectiveProxyId, samples, compareDirect) }
+            )
+        }
+
+        if (ui is DiagnosticsUiState.Content && ui.history.isNotEmpty()) {
+            item(key = "history_header") {
+                SectionHeader(title = stringResource(R.string.diag_history_heading))
+            }
+            items(ui.history, key = { it.id }) { item ->
+                DiagnosticsHistoryCard(item = item)
             }
         }
     }
@@ -357,6 +405,14 @@ private fun formatProxyOption(proxy: ProxySummary): String {
     )
 }
 
+@Composable
+private fun diagnosticsStatusLabel(status: String): String =
+    when (status.trim().lowercase(Locale.ROOT)) {
+        "healthy" -> stringResource(R.string.diag_state_passed)
+        "degraded" -> stringResource(R.string.diag_state_degraded)
+        else -> stringResource(R.string.diag_state_failed)
+    }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LatestDiagnosticsCard(report: DiagnosticsReport) {
@@ -378,7 +434,7 @@ private fun LatestDiagnosticsCard(report: DiagnosticsReport) {
                     style = MaterialTheme.typography.titleMedium
                 )
                 StatusChip(
-                    label = report.status,
+                    label = diagnosticsStatusLabel(report.status),
                     tone = diagnosticsStatusTone(report.status)
                 )
             }
@@ -558,7 +614,7 @@ private fun DiagnosticsHistoryCard(item: DiagnosticsHistoryItem) {
                     }
                 }
                 StatusChip(
-                    label = item.status,
+                    label = diagnosticsStatusLabel(item.status),
                     tone = diagnosticsStatusTone(item.status)
                 )
             }

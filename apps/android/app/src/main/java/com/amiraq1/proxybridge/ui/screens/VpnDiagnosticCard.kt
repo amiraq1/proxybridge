@@ -28,9 +28,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import com.amiraq1.proxybridge.model.ProxySummary
 import com.amiraq1.proxybridge.ui.truncateHandle
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amiraq1.proxybridge.R
+import com.amiraq1.proxybridge.ui.components.ProxyBridgeCard
+import com.amiraq1.proxybridge.ui.components.StatusChip
+import com.amiraq1.proxybridge.ui.components.StatusTone
+import com.amiraq1.proxybridge.ui.theme.Dimens
 import com.amiraq1.proxybridge.vpn.VpnController
 import com.amiraq1.proxybridge.vpn.VpnFailureReason
 import com.amiraq1.proxybridge.vpn.VpnSessionManager
@@ -39,12 +45,12 @@ import com.amiraq1.proxybridge.vpn.VpnState
 /** Device testing: real proxy sessions and an explicit no-traffic diagnostic. */
 @Composable
 fun VpnDiagnosticCard(
-    proxies: List<ProxySummary>,
+    proxies: List<ProxySummary> = emptyList(),
     sessionManager: VpnSessionManager = VpnSessionManager.shared,
     controller: VpnController = remember { VpnController(sessionManager) },
 ) {
     val context = LocalContext.current
-    val status by sessionManager.status.collectAsState()
+    val status by sessionManager.status.collectAsStateWithLifecycle()
 
     val ids = proxies.filter { it.status != "deleted" && it.proxyId.isNotBlank() }.map { it.proxyId }
     var expanded by remember { mutableStateOf(false) }
@@ -97,32 +103,42 @@ fun VpnDiagnosticCard(
         } else requestConsent()
     }
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        tonalElevation = 2.dp,
-        shape = MaterialTheme.shapes.medium,
-    ) {
+    val (stateLabel, stateTone) = vpnStateLabelAndTone(status.state)
+
+    ProxyBridgeCard {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(Dimens.Space1),
         ) {
-            Text(
-                text = when (val id = status.proxyId) {
-                    null -> "VPN"
-                    "" -> "VPN diagnostic · no traffic forwarding"
-                    else -> "VPN · ${truncateHandle(id)}"
-                },
-                style = MaterialTheme.typography.titleSmall,
-            )
-            Text(
-                text = "State: ${status.state}" +
-                    (status.failureReason?.let { " · $it" } ?: ""),
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = when (val id = status.proxyId) {
+                        null -> stringResource(R.string.vpn_diag_title)
+                        "" -> stringResource(R.string.vpn_diag_title)
+                        else -> "VPN · ${truncateHandle(id)}"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                StatusChip(label = stateLabel, tone = stateTone)
+            }
+            status.failureReason?.let { reason ->
+                Text(
+                    text = reason.name,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (status.isActive) {
-                if (stopFailed) Text("Could not request VPN stop. Try again.")
+                if (stopFailed) {
+                    Text(
+                        text = "Could not request VPN stop. Try again.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 OutlinedButton(onClick = {
                     try {
                         controller.disconnect(context)
@@ -130,13 +146,12 @@ fun VpnDiagnosticCard(
                     } catch (_: RuntimeException) {
                         stopFailed = true
                     }
-                }) { Text("Stop VPN") }
+                }) { Text(stringResource(R.string.vpn_diag_disconnect)) }
             } else if (status.state != VpnState.REQUESTING_PERMISSION && status.state != VpnState.STOPPING) {
-                if (ids.isEmpty()) Text("Add a proxy in Proxies to connect.")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Dimens.Space1)) {
                     Box {
                         Button(onClick = { expanded = true }, enabled = ids.isNotEmpty()) {
-                            Text("Connect VPN…")
+                            Text(stringResource(R.string.vpn_diag_connect))
                         }
                         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                             ids.forEach { id ->
@@ -147,9 +162,23 @@ fun VpnDiagnosticCard(
                             }
                         }
                     }
-                    OutlinedButton(onClick = { connect("") }) { Text("Diagnostic (no traffic)") }
+                    OutlinedButton(onClick = { connect("") }) {
+                        Text(stringResource(R.string.vpn_diag_connect))
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+fun vpnStateLabelAndTone(state: VpnState): Pair<String, StatusTone> = when (state) {
+    VpnState.DISCONNECTED -> stringResource(R.string.dash_vpn_disconnected) to StatusTone.Neutral
+    VpnState.REQUESTING_PERMISSION,
+    VpnState.CONNECTING -> stringResource(R.string.dash_vpn_connecting) to StatusTone.Pending
+    VpnState.CONNECTED -> stringResource(R.string.dash_vpn_connected) to StatusTone.Healthy
+    VpnState.RECONNECTING -> stringResource(R.string.dash_vpn_reconnecting) to StatusTone.Pending
+    VpnState.STOPPING -> stringResource(R.string.dash_vpn_stopping) to StatusTone.Pending
+    VpnState.FAILED -> stringResource(R.string.dash_vpn_failed) to StatusTone.Destructive
+    VpnState.REVOKED -> stringResource(R.string.dash_vpn_revoked) to StatusTone.Degraded
 }

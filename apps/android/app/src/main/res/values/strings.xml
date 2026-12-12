@@ -66,6 +66,20 @@
     <string name="dash_vault_action_init">Initialize Vault</string>
     <string name="dash_vault_action_unlock">Unlock with Biometrics</string>
     <string name="dash_vault_action_lock">Lock Vault</string>
+    <string name="dash_action_view_proxies">View Proxies</string>
+    <string name="dash_connection_label">Tunnel Status</string>
+    <string name="dash_vpn_disconnected">Disconnected</string>
+    <string name="dash_vpn_connecting">Connecting…</string>
+    <string name="dash_vpn_connected">Connected</string>
+    <string name="dash_vpn_reconnecting">Reconnecting…</string>
+    <string name="dash_vpn_stopping">Stopping…</string>
+    <string name="dash_vpn_failed">Failed</string>
+    <string name="dash_vpn_revoked">Revoked</string>
+    <string name="dash_secondary_diagnostics_show">Show diagnostics &amp; audit</string>
+    <string name="dash_secondary_diagnostics_hide">Hide diagnostics &amp; audit</string>
+    <string name="vpn_diag_title">VPN Lifecycle Test (No forwarding)</string>
+    <string name="vpn_diag_connect">Connect</string>
+    <string name="vpn_diag_disconnect">Disconnect</string>
     <string name="dash_kpi_providers">Providers</string>
     <string name="dash_kpi_proxies">Proxies</string>
     <string name="dash_kpi_journal">Journal</string>
@@ -134,6 +148,10 @@
     <string name="proxy_action_create_https">Create HTTPS</string>
     <string name="proxy_action_import">Import Standard/WG</string>
     <string name="proxy_action_test">Test</string>
+    <string name="proxy_action_testing">Testing…</string>
+    <string name="proxy_test_not_run">Not tested yet</string>
+    <string name="proxy_selected_badge">Selected</string>
+    <string name="cd_proxy_more_actions">More actions for %1$s</string>
     <string name="proxy_action_request_delete">Request Delete</string>
     <string name="cd_delete_proxy_fmt">Delete proxy %1$s</string>
     <string name="proxy_empty_all_title">No active proxies</string>
@@ -195,8 +213,15 @@
     <string name="diag_history_heading">Recent History</string>
     <string name="diag_history_summary_fmt">%1$s • %2$d ms • %3$d%%</string>
     <string name="diag_history_details_fmt">target: %1$s • exit: %2$s</string>
-    <string name="diag_empty_title">No diagnostics runs yet</string>
+    <string name="diag_empty_title">Not tested yet</string>
     <string name="diag_empty_helper">Run a Direct or Proxy check above to inspect latency, exit IP, and DNS health.</string>
+    <string name="diag_state_testing">Testing in progress…</string>
+    <string name="diag_state_passed">Passed</string>
+    <string name="diag_state_failed">Failed</string>
+    <string name="diag_state_degraded">Degraded</string>
+    <string name="prov_next_step_note">After adding a provider, open the Proxies tab to create or import proxy endpoints.</string>
+    <string name="appr_what_you_approve_title">What you are approving</string>
+    <string name="appr_next_step_pending">Biometric confirmation unseals this single operation. If you reject, nothing changes.</string>
 
     <!-- Approvals Screen -->
     <string name="appr_filter_pending_fmt">Pending (%1$d)</string>

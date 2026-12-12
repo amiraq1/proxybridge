@@ -6,8 +6,6 @@ import androidx.compose.material3.Shapes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
 
 val MaterialTheme.extendedColors: ExtendedColors
     @Composable
@@ -36,7 +34,6 @@ fun ProxyBridgeTheme(
     val extendedColors = if (darkTheme) DarkExtendedColors else LightExtendedColors
 
     CompositionLocalProvider(
-        LocalLayoutDirection provides LayoutDirection.Ltr,
         LocalExtendedColors provides extendedColors
     ) {
         MaterialTheme(
