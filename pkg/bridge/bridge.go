@@ -55,6 +55,8 @@ type Bridge struct {
 	vault     *secrets.VaultStore
 	service   *core.Service
 	diagOpts  proxy.ForwarderOptions
+	protector SocketProtector
+	sessions  map[string]*proxySession
 	closed    bool
 }
 
@@ -167,6 +169,7 @@ func (b *Bridge) Lock() error {
 	if b == nil || b.closed {
 		return pberrors.NewGeneral("bridge is closed", nil)
 	}
+	b.stopAllSessionsLocked()
 	return b.vault.Lock()
 }
 
@@ -178,6 +181,7 @@ func (b *Bridge) Close() error {
 		return nil
 	}
 	b.closed = true
+	b.stopAllSessionsLocked()
 	var lockErr error
 	if b.vault != nil {
 		lockErr = b.vault.Lock()

@@ -39,4 +39,8 @@ interface BridgeGateway {
     fun approveRequestJSON(approvalId: String, note: String): String
     fun denyRequestJSON(approvalId: String, note: String): String
     fun verifyAuditJSON(): String
+    fun setSocketProtector(protector: bridge.SocketProtector)
+    fun startProxySessionJSON(proxyId: String, optionsJSON: String): String
+    fun stopProxySessionJSON(sessionId: String): String
+    fun proxySessionStatusJSON(sessionId: String): String
 }

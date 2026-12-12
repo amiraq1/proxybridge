@@ -2344,3 +2344,32 @@ func newRandomID(prefix string) string {
 	_, _ = io.ReadFull(rand.Reader, buf)
 	return prefix + "_" + hex.EncodeToString(buf)
 }
+
+// WithProxyCredential runs fn with the resolved credential for proxyID
+// under read policy, for session creation (RFC-004 §4). The credential
+// is zeroed after fn returns; fn must copy what it keeps in memory.
+func (s *Service) WithProxyCredential(ctx context.Context, actor, proxyID string, fn func(provider.ResolvedCredential) error) error {
+	if strings.TrimSpace(proxyID) == "" {
+		return pberrors.NewValidation("proxy_id is required", nil)
+	}
+	if fn == nil {
+		return pberrors.NewGeneral("credential handler not configured", nil)
+	}
+	actor = defaultActor(actor)
+	if err := s.requireReadPolicy(ctx, actor, "proxybridge proxy session", "proxy.session", proxyID); err != nil {
+		return err
+	}
+	cred, px, err := s.loadProxyCredential(ctx, proxyID)
+	if err != nil {
+		return err
+	}
+	defer cred.Zero()
+	if err := s.ensureProxyBrokerSupported(ctx, px); err != nil {
+		return err
+	}
+	if err := fn(cred); err != nil {
+		return err
+	}
+	s.recordAudit(ctx, actor, "proxybridge proxy session", contracts.ScopeRead, "proxy.session", proxyID, "", "ok", nil)
+	return nil
+}

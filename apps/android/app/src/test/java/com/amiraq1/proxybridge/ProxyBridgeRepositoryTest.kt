@@ -156,6 +156,10 @@ class ProxyBridgeRepositoryTest {
         override fun denyRequestJSON(approvalId: String, note: String): String = ""
 
         override fun verifyAuditJSON(): String = """
+        override fun setSocketProtector(protector: bridge.SocketProtector) {}
+        override fun startProxySessionJSON(proxyId: String, optionsJSON: String) = "{}"
+        override fun stopProxySessionJSON(sessionId: String) = "{}"
+        override fun proxySessionStatusJSON(sessionId: String) = "{}"
             {
               "schema_version": "$SCHEMA_VERSION",
               "ok": true,

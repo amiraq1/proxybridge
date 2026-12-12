@@ -70,6 +70,10 @@ func isAllowedGomobileReflectType(t reflect.Type, allowBridgePtr bool) bool {
 	if t == reflect.TypeOf((*error)(nil)).Elem() {
 		return true
 	}
+	// gomobile reverse-bound interface (ADR-1 socket protector).
+	if t == reflect.TypeOf((*SocketProtector)(nil)).Elem() {
+		return true
+	}
 	if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
 		return true
 	}
