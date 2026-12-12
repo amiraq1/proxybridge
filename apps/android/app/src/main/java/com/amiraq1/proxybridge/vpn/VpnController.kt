@@ -8,7 +8,7 @@ import com.amiraq1.proxybridge.bridge.BridgeGateway
 
 /**
  * UI-facing connect/disconnect commands (RFC-004 §4.2).
- * Consent flow: call [prepareIntent]; if it returns an intent, launch it
+ * Consent flow: record the request before [prepareIntent]; if it returns an intent, launch it
  * for result and only call [connect] after RESULT_OK. If it returns null,
  * consent already exists and [connect] may be called directly.
  */
@@ -17,17 +17,13 @@ class VpnController(
     private val bridgeGateway: BridgeGateway? = null,
 ) {
 
-    fun prepareIntent(context: Context): Intent? {
-        val intent = VpnService.prepare(context)
-        if (intent != null) sessionManager.onPermissionRequested()
-        return intent
-    }
+    fun prepareIntent(context: Context): Intent? = VpnService.prepare(context)
 
     fun onConsentResult(granted: Boolean) {
         if (!granted) sessionManager.onConsentDenied()
     }
 
-    fun connect(context: Context, config: TunnelConfig = TunnelConfig()) {
+    fun connect(context: Context, config: TunnelConfig) {
         bridgeGateway?.let { sessionManager.gateway = it }
         val intent = Intent(context, ProxyBridgeVpnService::class.java).apply {
             action = ProxyBridgeVpnService.ACTION_CONNECT
@@ -37,13 +33,13 @@ class VpnController(
             putExtra(ProxyBridgeVpnService.EXTRA_DNS, config.dnsServers.toTypedArray())
             putExtra(ProxyBridgeVpnService.EXTRA_PROXY_ID, config.proxyId)
         }
-        ContextCompat.startForegroundService(context, intent)
+        checkNotNull(ContextCompat.startForegroundService(context, intent))
     }
 
     fun disconnect(context: Context) {
         val intent = Intent(context, ProxyBridgeVpnService::class.java).apply {
             action = ProxyBridgeVpnService.ACTION_DISCONNECT
         }
-        context.startService(intent)
+        checkNotNull(context.startService(intent))
     }
 }
